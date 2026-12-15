@@ -225,6 +225,7 @@ pub enum Message {
     WindowOpened(Option<window::Id>),
     Tick,
     Drag,
+    DragResize(window::Direction),
     Minimize,
     CloseRequested,
     Key(keyboard::Key, keyboard::Modifiers),

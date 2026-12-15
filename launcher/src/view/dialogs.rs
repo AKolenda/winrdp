@@ -9,7 +9,8 @@ use crate::style::{self, Tokens};
 
 use super::Element;
 use super::widgets::{
-    check_row, connection_options, dialog_frame, field_label, footer_button, input, label, resolution_picker, strong,
+    check_row, connection_options, dialog_frame, field_label, footer_button, input, label, resolution_picker,
+    scrollable_dialog, strong,
 };
 
 pub(super) fn computer<'a>(t: Tokens, form: &'a ComputerForm) -> Element<'a> {
@@ -77,13 +78,7 @@ pub(super) fn computer<'a>(t: Tokens, form: &'a ComputerForm) -> Element<'a> {
     ]
     .spacing(8)
     .align_y(Vertical::Center);
-    dialog_frame(
-        t,
-        440.0,
-        Some(form.title),
-        super::widgets::scroll(t, body).height(390).into(),
-        footer.into(),
-    )
+    scrollable_dialog(t, 440.0, form.title, body, footer.into())
 }
 pub(super) fn password<'a>(t: Tokens, form: &'a PasswordForm) -> Element<'a> {
     let mut body = column![label(form.account.as_str(), 13.0, t.ink)]

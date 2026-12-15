@@ -189,6 +189,21 @@ pub(super) fn field_label<'a>(t: Tokens, caption: &'a str, field: impl Into<Elem
     column![label(caption, 12.0, t.mute), field.into()].spacing(5).into()
 }
 
+/// Cap the whole dialog so its footer stays visible as the body shrinks.
+pub(super) fn scrollable_dialog<'a>(
+    t: Tokens,
+    width: f32,
+    title: &'a str,
+    body: impl Into<Element<'a>>,
+    footer: Element<'a>,
+) -> Element<'a> {
+    let body = scroll(t, body).height(Fill);
+    container(dialog_frame(t, width, Some(title), body.into(), footer))
+        .center_x(Fill)
+        .max_height(492)
+        .into()
+}
+
 pub(super) fn dialog_frame<'a>(
     t: Tokens,
     width: f32,
