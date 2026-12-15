@@ -65,17 +65,9 @@ Memory, CPU, resize and keypress timings, with a comparison against Remmina, are
 
 ## The launcher
 
-A native Rust window built with [iced](https://iced.rs): no webview, no JavaScript.
-Two layouts. The arrows button at the top right switches between them, and so does
-Settings.
-
-**Simple** is the default: one small window, the way the Windows client is. Pick a
-computer or type an address, press Enter. Every desktop opens in its own window.
-
-![The simple launcher with example computers](website/public/assets/launcher.png)
-
-**Full** adds a sidebar, search, and a tab for every open desktop. Desktops still open
-in their own windows.
+Use **Quick connect** to type a computer name or address, or pick a recent computer.
+**Show options** adjusts the connection before you open it. **Browse** lets you search
+saved computers and switch to open desktops. Every desktop opens in its own window.
 
 Passwords are saved only when you tick **Remember this password**, and then in the
 desktop's keyring (GNOME Keyring or KWallet, through the Secret Service), never in Win
@@ -86,9 +78,10 @@ Remembered passwords are bound to the computer's address and account. Passwords
 saved by older versions without that binding require one fresh sign-in; select
 **Remember this password** again to save them in the new format.
 
-![The full launcher layout with a sidebar, search, and saved computers](docs/screenshots/launcher-full.png)
-
-
+**Settings → Software updates** checks GitHub once a day when the launcher opens.
+You can turn off automatic checks or check manually. With the official amd64 Debian
+package, close open desktops, choose **Install**, approve the system prompt and restart
+Win RDP to use the new version.
 
 ### Session window
 
@@ -115,7 +108,7 @@ See [BUILDING.md](BUILDING.md) for prerequisites. Then:
 
 ```sh
 cargo xtask deb
-sudo apt install ./dist/winrdp-next_0.8.4_amd64.deb
+sudo apt install ./dist/winrdp-next_0.9.0_amd64.deb
 ```
 
 The package installs `winrdp-next` (the launcher) and `winrdp-session` (one process per

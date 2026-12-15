@@ -14,6 +14,20 @@ use super::widgets::{
 use super::{Element, browse};
 
 pub(super) fn view(app: &App, t: Tokens) -> Element<'_> {
+    let update = app.updates.show_notice().then(|| {
+        let text = if matches!(app.updates.state, crate::app::UpdateState::Installed) {
+            "Restart to update"
+        } else {
+            "Update available"
+        };
+        container(
+            button(label(text, 12, t.accent))
+                .style(style::link(t))
+                .on_press(Message::OpenSettings),
+        )
+        .height(Fill)
+        .align_y(Vertical::Center)
+    });
     let caption = row![
         mouse_area(
             container(
@@ -30,6 +44,7 @@ pub(super) fn view(app: &App, t: Tokens) -> Element<'_> {
             .align_y(Vertical::Center)
         )
         .on_press(Message::Drag),
+        update,
         caption_button(
             t,
             if t.dark { &ICONS.sun } else { &ICONS.moon },

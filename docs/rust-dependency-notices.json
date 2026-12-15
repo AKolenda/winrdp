@@ -8,7 +8,7 @@
     "License expressions and collected notices have not been independently audited for legal completeness.",
     "Upstream source download URLs and Cargo registry checksums identify exact crate archives; an offline vendor-source archive is not included."
   ],
-  "package_count": 551,
+  "package_count": 552,
   "missing_license_text": [],
   "packages": [
     {
@@ -432,6 +432,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/anyhow",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -734,6 +735,7 @@
       "license_expression": "Apache-2.0 OR MIT",
       "repository": "https://github.com/smol-rs/atomic-waker",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -789,6 +791,7 @@
       "license_expression": "ISC AND (Apache-2.0 OR ISC)",
       "repository": "https://github.com/aws/aws-lc-rs",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -813,6 +816,7 @@
       "license_expression": "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
       "repository": "https://github.com/aws/aws-lc-rs",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -1789,6 +1793,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/cmake-rs",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -2922,6 +2927,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/yaahc/displaydoc",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -3160,6 +3166,7 @@
       "license_expression": "CC0-1.0 OR MIT-0 OR Apache-2.0",
       "repository": "https://gitlab.com/kornelski/dunce",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -3873,6 +3880,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/servo/rust-url",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -3902,6 +3910,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/webdesus/fs_extra",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -4803,6 +4812,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/hyperium/http",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -4831,6 +4841,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/hyperium/http-body",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -4852,6 +4863,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/hyperium/http-body",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -4876,6 +4888,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/seanmonstar/httparse",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -4933,6 +4946,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/hyperium/hyper",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -4959,6 +4973,7 @@
       "license_expression": "Apache-2.0 OR ISC OR MIT",
       "repository": "https://github.com/rustls/hyper-rustls",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -4994,6 +5009,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/hyperium/hyper-util",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -5415,6 +5431,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -5436,6 +5453,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -5459,6 +5477,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -5482,6 +5501,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -5503,6 +5523,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -5526,6 +5547,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -5547,6 +5569,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -5570,6 +5593,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/servo/rust-url/",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -5599,6 +5623,7 @@
       "license_expression": "Apache-2.0 OR MIT",
       "repository": "https://github.com/hsivonen/idna_adapter",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -5796,6 +5821,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/krisprice/ipnet",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -7165,6 +7191,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/jobserver-rs",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -7623,6 +7650,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -8566,6 +8594,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/rustls/openssl-probe",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -9422,6 +9451,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -10201,6 +10231,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/seanmonstar/reqwest",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -10609,13 +10640,16 @@
       "license_expression": "Apache-2.0 OR ISC OR MIT",
       "repository": "https://github.com/rustls/rustls",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
         "aws-lc-rs",
         "aws_lc_rs",
+        "default",
         "log",
         "logging",
+        "prefer-post-quantum",
         "std",
         "tls12"
       ],
@@ -10645,6 +10679,7 @@
       "license_expression": "Apache-2.0 OR ISC OR MIT",
       "repository": "https://github.com/rustls/rustls-native-certs",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -10678,6 +10713,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/rustls/pki-types",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -10707,6 +10743,7 @@
       "license_expression": "ISC",
       "repository": "https://github.com/rustls/webpki",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -10760,6 +10797,7 @@
       "license_expression": "Apache-2.0 OR BSL-1.0",
       "repository": "https://github.com/dtolnay/ryu",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -10978,10 +11016,12 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/dtolnay/semver",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
         "default",
+        "serde",
         "std"
       ],
       "notice_files": [
@@ -11179,6 +11219,7 @@
       "license_expression": "MIT/Apache-2.0",
       "repository": "https://github.com/nox/serde_urlencoded",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -12043,6 +12084,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/storyyeller/stable_deref_trait",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -12271,6 +12313,7 @@
       "license_expression": "Apache-2.0",
       "repository": "https://github.com/Actyx/sync_wrapper",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -12295,6 +12338,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/mystor/synstructure",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -12351,6 +12395,34 @@
         {
           "path": "licenses/rust/tap-1.0.1/LICENSE.txt",
           "sha256": "8b4e95f5cf0dc40269c99f7b787203ffe04ded245ca2427422c196efa2b2f42a"
+        }
+      ],
+      "inherits_ironrdp_licenses": false,
+      "status": "collected"
+    },
+    {
+      "name": "tempfile",
+      "version": "3.27.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "download_url": "https://crates.io/api/v1/crates/tempfile/3.27.0/download",
+      "registry_checksum": "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd",
+      "license_expression": "MIT OR Apache-2.0",
+      "repository": "https://github.com/Stebalien/tempfile",
+      "used_by": [
+        "launcher"
+      ],
+      "features": [
+        "default",
+        "getrandom"
+      ],
+      "notice_files": [
+        {
+          "path": "licenses/rust/tempfile-3.27.0/LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "licenses/rust/tempfile-3.27.0/LICENSE-MIT",
+          "sha256": "8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36"
         }
       ],
       "inherits_ironrdp_licenses": false,
@@ -12640,6 +12712,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -12760,6 +12833,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/rustls/tokio-rustls",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -12956,6 +13030,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/tower-rs/tower",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -12986,6 +13061,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/tower-rs/tower-http",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -13011,6 +13087,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/tower-rs/tower",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -13032,6 +13109,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/tower-rs/tower",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -13194,6 +13272,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/seanmonstar/try-lock",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -13618,6 +13697,7 @@
       "license_expression": "ISC",
       "repository": "https://github.com/briansmith/untrusted",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -13639,6 +13719,7 @@
       "license_expression": "MIT OR Apache-2.0",
       "repository": "https://github.com/servo/rust-url",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -13701,6 +13782,7 @@
       "license_expression": "Apache-2.0 OR MIT",
       "repository": "https://github.com/hsivonen/utf8_iter",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -13840,6 +13922,7 @@
       "license_expression": "MIT",
       "repository": "https://github.com/seanmonstar/want",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -14458,6 +14541,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -14776,6 +14860,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -14800,6 +14885,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -15035,6 +15121,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -15058,6 +15145,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],
@@ -15135,6 +15223,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -15159,6 +15248,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [
@@ -15183,6 +15273,7 @@
       "license_expression": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "used_by": [
+        "launcher",
         "session"
       ],
       "features": [],

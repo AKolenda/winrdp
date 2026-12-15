@@ -21,7 +21,7 @@ use crate::util::{self, TempDir};
 
 /// The version the package is built as; check-release keeps it equal to the
 /// crates' versions and the AppStream release.
-pub const VERSION: &str = "0.8.4";
+pub const VERSION: &str = "0.9.0";
 
 const MAINTAINER: &str = "Win RDP project <build@localhost>";
 
@@ -218,7 +218,15 @@ fn depends(temp: &Path, stage: &Stage, binaries: &[PathBuf], arch: &str) -> Resu
         .collect();
     let opened = dlopen_dependencies(binaries)?;
     // The session's connection bar falls back to DejaVu Sans when no desktop font is found.
-    let depends = [shlibs, "fonts-dejavu-core"].into_iter().chain(
+    let depends = [
+        shlibs,
+        "fonts-dejavu-core",
+        "ca-certificates",
+        "apt",
+        "pkexec | policykit-1",
+    ]
+    .into_iter()
+    .chain(
         opened
             .keys()
             .map(String::as_str)

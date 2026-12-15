@@ -16,6 +16,7 @@ mod library;
 mod style;
 #[cfg(test)]
 mod tests;
+mod updater;
 mod view;
 
 use iced::{Task, window};
@@ -23,6 +24,13 @@ use iced::{Task, window};
 use crate::app::{App, Message};
 
 fn main() -> iced::Result {
+    if let Some(result) = updater::installer_command() {
+        if let Err(error) = result {
+            eprintln!("Win RDP update failed: {error:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if std::env::args().any(|a| a == "--version") {
         println!("Win RDP {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -45,5 +53,6 @@ fn boot() -> (App, Task<Message>) {
     let (mut app, error) = App::new(Box::new(backend::Real::new()));
     let opened = window::oldest().map(Message::WindowOpened);
     let notice = error.map_or_else(Task::none, |e| app.update(Message::Notify(e)));
-    (app, Task::batch([opened, notice]))
+    let updates = app.startup_updates();
+    (app, Task::batch([opened, notice, updates]))
 }
