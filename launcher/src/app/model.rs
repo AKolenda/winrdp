@@ -181,6 +181,7 @@ pub enum Confirmed {
     Disconnect(String),
     Remove(String),
     Quit,
+    Install,
 }
 #[derive(Debug)]
 pub struct Confirm {
@@ -287,6 +288,13 @@ pub enum Message {
     ConfirmYes,
     CloseDialog,
     OpenSettings,
+    CheckUpdates,
+    UpdatesChecked(Result<semver::Version, String>),
+    AutomaticUpdates(bool),
+    DismissUpdate,
+    InstallUpdate,
+    UpdateInstalled(Result<(), String>),
+    Restart,
     ToggleDetails(Details),
     SetDark(bool),
     // hosting

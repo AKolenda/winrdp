@@ -6,7 +6,7 @@ use iced::mouse::Interaction;
 use iced::widget::{Column, Space, button, column, container, mouse_area, radio, row, svg, toggler};
 use iced::{Fill, Length, Padding, padding};
 
-use crate::app::{App, Details, HOST_USER, Message};
+use crate::app::{App, Details, HOST_USER, Message, UpdateState};
 use crate::host;
 use crate::style::{self, ICONS, Tokens, icon};
 
@@ -44,7 +44,7 @@ fn choice_row<'a, V: Copy + Eq>(
 fn setting<'a>(
     t: Tokens,
     glyph: &svg::Handle,
-    title: &'a str,
+    title: impl iced::widget::text::IntoFragment<'a>,
     detail: Option<String>,
     control: Option<Element<'a>>,
 ) -> iced::widget::Row<'a, Message> {
@@ -64,7 +64,7 @@ fn setting<'a>(
 fn switch_setting<'a>(
     t: Tokens,
     glyph: &svg::Handle,
-    title: &'a str,
+    title: impl iced::widget::text::IntoFragment<'a>,
     detail: Option<String>,
     on: bool,
     message: Option<fn(bool) -> Message>,
@@ -90,7 +90,7 @@ fn switch_setting<'a>(
 fn setting_row<'a>(
     t: Tokens,
     glyph: &svg::Handle,
-    title: &'a str,
+    title: impl iced::widget::text::IntoFragment<'a>,
     detail: Option<String>,
     control: Option<Element<'a>>,
 ) -> Element<'a> {
@@ -303,6 +303,65 @@ fn sharing<'a>(app: &'a App, t: Tokens) -> Vec<Element<'a>> {
     rows
 }
 
+fn updates(app: &App, t: Tokens) -> Element<'_> {
+    let updates = &app.updates;
+    let installed = matches!(updates.state, UpdateState::Installed);
+    let busy = matches!(updates.state, UpdateState::Checking | UpdateState::Installing);
+    let control = if installed {
+        footer_button(t, "Restart", true, app.sessions.is_empty().then_some(Message::Restart))
+    } else {
+        footer_button(t, "Check for updates", false, (!busy).then_some(Message::CheckUpdates))
+    };
+    let mut rows = vec![setting_row(
+        t,
+        &ICONS.refresh,
+        format!("Win RDP {}", app.version),
+        Some(updates.status()),
+        Some(control),
+    )];
+    if let Some(version) = updates.available().filter(|_| !installed) {
+        let reason = if !crate::updater::packaged() {
+            Some("Use the official amd64 Debian package for in-app installation.")
+        } else if !app.sessions.is_empty() {
+            Some("Close open desktops before installing.")
+        } else {
+            None
+        };
+        let mut actions = row![].spacing(8).align_y(Vertical::Center);
+        if updates.show_notice() {
+            actions = actions.push(
+                button(label("Dismiss", 13, t.accent))
+                    .style(style::link(t))
+                    .on_press(Message::DismissUpdate),
+            );
+        }
+        if reason.is_none() {
+            actions = actions.push(footer_button(
+                t,
+                "Install…",
+                true,
+                (!busy).then_some(Message::InstallUpdate),
+            ));
+        }
+        rows.push(setting_row(
+            t,
+            &ICONS.up,
+            format!("Win RDP {version}"),
+            reason.map(String::from),
+            Some(actions.into()),
+        ));
+    }
+    rows.push(switch_setting(
+        t,
+        &ICONS.gear,
+        "Check automatically",
+        Some("Once a day when Win RDP opens.".into()),
+        !updates.manual_only,
+        Some(Message::AutomaticUpdates),
+    ));
+    card(t, rows)
+}
+
 /// Settings for the launcher and local desktop sharing.
 fn body(app: &App, t: Tokens) -> Column<'_, Message> {
     let mut connecting = vec![setting_row(
@@ -333,6 +392,8 @@ fn body(app: &App, t: Tokens) -> Column<'_, Message> {
                 Some(Message::SetDark),
             ),],
         ),
+        group_title(t, "Software updates"),
+        updates(app, t),
         group_title(t, "Connecting to Windows"),
         card(t, connecting),
         caption(t, "Microphone and printer are set per computer, under Edit."),
@@ -356,6 +417,23 @@ fn body(app: &App, t: Tokens) -> Column<'_, Message> {
 }
 
 pub(super) fn view(app: &App, t: Tokens) -> Element<'_> {
+    if matches!(app.updates.state, UpdateState::Installing) {
+        return container(
+            column![
+                strong("Installing Win RDP", 16, t.ink),
+                label(
+                    "Approve the system prompt and wait for installation to finish.",
+                    13,
+                    t.mute
+                ),
+            ]
+            .spacing(10),
+        )
+        .max_width(400)
+        .padding(22)
+        .style(style::card(t, style::SURFACE))
+        .into();
+    }
     let content = body(app, t).padding(Padding {
         top: 0.0,
         right: 22.0,

@@ -7,6 +7,8 @@ mod connections;
 #[cfg(test)]
 mod host_tests;
 mod model;
+mod updates;
+pub use updates::State as UpdateState;
 
 pub use model::{
     ComputerForm, Confirm, ConnectionOption, ConnectionOptions, Details, Dialog, Message, Page, PasswordForm, Session,
@@ -61,6 +63,7 @@ pub struct App {
     toast_seq: u64,
     credential_seq: u64,
     pub host: HostPanel,
+    pub updates: updates::Updates,
     command_held: bool,
     quitting: bool,
     pub window: Option<window::Id>,
@@ -123,6 +126,7 @@ impl App {
             toast_seq: 0,
             credential_seq: 0,
             host: HostPanel::default(),
+            updates: updates::Updates::default(),
             command_held: false,
             quitting: false,
             window: None,
@@ -267,6 +271,36 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::UpdateInstalled(result) => {
+                self.updates.state = match result {
+                    Ok(()) => UpdateState::Installed,
+                    Err(error) => UpdateState::Failed(error),
+                };
+                Task::none()
+            }
+            // The install panel has no controls. Keep processing background
+            // completions, especially the sharing refresh started by Settings.
+            Message::Key(..)
+            | Message::CloseRequested
+            | Message::CloseDialog
+            | Message::ConfirmYes
+            | Message::Activate(_)
+            | Message::ConnectChosen
+            | Message::FormSave
+            | Message::PasswordSubmit
+                if matches!(self.updates.state, UpdateState::Installing) =>
+            {
+                Task::none()
+            }
+            Message::CheckUpdates => self.check_updates(),
+            Message::UpdatesChecked(result) => {
+                self.updates_checked(result);
+                Task::none()
+            }
+            Message::AutomaticUpdates(on) => self.change_update_preferences(|u| u.manual_only = !on),
+            Message::DismissUpdate => self.dismiss_update(),
+            Message::InstallUpdate => self.install_update(false),
+            Message::Restart => self.restart(),
             Message::WindowOpened(id) => {
                 self.window = id;
                 Task::none()
@@ -522,6 +556,7 @@ impl App {
                         self.resync();
                         credentials.map_or_else(Task::none, |key| self.forget_credentials(key, None))
                     }
+                    Confirmed::Install => self.install_update(true),
                     Confirmed::Quit => self.quit(),
                 }
             }

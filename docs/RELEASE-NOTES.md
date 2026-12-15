@@ -1,3 +1,20 @@
+# Win RDP 0.9.0
+
+- Quick connect brings the computer field, recent computers and connection options
+  into one window. Type to filter saved computers or use Browse to manage them and
+  switch to open desktops.
+- Win RDP checks GitHub for new releases once a day when you open it. Use
+  **Settings → Software updates** to check manually or turn off automatic checks.
+- The official amd64 Debian package can install future updates after you close your
+  desktops and approve the system prompt. Win RDP checks the download size and
+  SHA-256 digest, verifies the package details and offers to restart after installation.
+
+**Upgrading from 0.8.4 or earlier?** Download the attached Debian package, open a
+terminal in the download folder and run `sudo apt install ./winrdp-next_0.9.0_amd64.deb`
+once to get the updater.
+
+Live Windows connections and native Wayland were not tested for this release.
+
 # Win RDP 0.8.4
 
 - The IronRDP fork is rebased onto current upstream IronRDP again. Fixes upstream has
