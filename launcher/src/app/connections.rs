@@ -8,7 +8,6 @@ use crate::library::{Profile, now_iso};
 
 use super::{
     App, Confirm, Confirmed, ConnectionOptions, Dialog, Message, PASSWORD, PasswordForm, Secret, Session, SessionState,
-    looks_like_address,
 };
 
 impl App {
@@ -21,12 +20,16 @@ impl App {
     pub(super) fn connect_chosen(&mut self) -> Task<Message> {
         let value = self.computer_box.trim().to_owned();
         let Some(mut profile) = self.simple_match().cloned() else {
-            if looks_like_address(&value) {
+            if crate::endpoint::parse(&value).is_ok() {
                 return self.edit_computer(None, true, &value);
             }
             return Task::none();
         };
+        if self.live_for(&profile.id).is_some() {
+            return Task::none();
+        }
         // The options panel edits this connection; keep the profile in step.
+        self.quick_query.clear();
         let profile_id = profile.id.clone();
         if ConnectionOptions::from_profile(&profile) != self.options {
             self.options.apply_to_profile(&mut profile);
@@ -73,7 +76,6 @@ impl App {
                 }
             })
         });
-        self.combo_open = false;
         self.dialogs.push(Dialog::Password(PasswordForm {
             profile: p.id.clone(),
             credentials,

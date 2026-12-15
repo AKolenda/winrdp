@@ -4,7 +4,7 @@ use iced::Task;
 use iced::widget::{Id, operation};
 
 use crate::backend::Credentials;
-use crate::library::{Layout, Profile};
+use crate::library::Profile;
 
 use super::{
     App, ComputerForm, ConnectionOptions, Dialog, FORM_NAME, FORM_USERNAME, Message, Page, Session, by_recent,
@@ -52,56 +52,48 @@ impl App {
             .or_else(|| self.sole_match(value))
     }
     pub fn can_connect_simple(&self) -> bool {
-        self.simple_match().is_some() || looks_like_address(self.computer_box.trim())
-    }
-    pub fn combo_items(&self) -> Vec<&Profile> {
-        let q = self.combo_query.trim().to_lowercase();
-        let mut items: Vec<&Profile> = self
-            .library
-            .computers
-            .iter()
-            .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q) || p.address.to_lowercase().contains(&q))
-            .collect();
-        items.sort_by(|a, b| by_recent(a, b));
-        items
+        self.simple_match().is_some() || crate::endpoint::parse(self.computer_box.trim()).is_ok()
     }
     pub fn recent(&self) -> Vec<&Profile> {
-        let mut items: Vec<&Profile> = self.library.computers.iter().collect();
-        items.sort_by(|a, b| by_recent(a, b));
-        items
-    }
-    /// Computers on the current page of the full layout: (open now, saved).
-    pub fn library_rows(&self) -> (Vec<&Profile>, Vec<&Profile>) {
-        let query = self.filter.trim().to_lowercase();
-        let mut all: Vec<&Profile> = self
+        let query = self.quick_query.as_str();
+        let mut items: Vec<_> = self
             .library
             .computers
             .iter()
             .filter(|p| {
-                (self.page != Page::Favourites || p.favorite)
-                    && format!("{} {} {}", p.name, p.address, p.username)
-                        .to_lowercase()
-                        .contains(&query)
+                query.is_empty() || p.name.to_lowercase().contains(query) || p.address.to_lowercase().contains(query)
             })
             .collect();
-        all.sort_by(|a, b| by_recent(a, b));
-        let (open, saved): (Vec<&Profile>, Vec<&Profile>) =
-            all.into_iter().partition(|p| self.live_for(&p.id).is_some());
-        (open, if self.page == Page::Open { Vec::new() } else { saved })
+        items.sort_by(|a, b| by_recent(a, b));
+        if query.is_empty() {
+            items.truncate(5);
+        }
+        items
     }
 
-    // ---------- simple layout ----------
-    /// Keeps the simple window's choice consistent with the library after it changes.
+    pub fn library_rows(&self) -> Vec<&Profile> {
+        let query = self.filter.trim().to_lowercase();
+        let mut items: Vec<_> = self
+            .library
+            .computers
+            .iter()
+            .filter(|p| self.page != Page::Favourites || p.favorite)
+            .filter(|p| {
+                [&p.name, &p.address, &p.username]
+                    .iter()
+                    .any(|v| v.to_lowercase().contains(&query))
+            })
+            .collect();
+        items.sort_by_cached_key(|p| p.name.to_lowercase());
+        items
+    }
+
+    /// Keeps the Quick connect choice consistent with the library after it changes.
     pub(super) fn resync(&mut self) {
         if self.chosen.as_deref().is_some_and(|id| self.profile(id).is_none()) {
             self.chosen = None;
         }
         self.sync_simple();
-        if self.computer_box.is_empty()
-            && let Some(p) = self.chosen.as_deref().and_then(|id| self.profile(id))
-        {
-            self.computer_box = p.name.clone();
-        }
     }
     /// Follows the Computer box: a saved computer it names becomes the chosen one and brings its
     /// options; when it stops naming one, the options set for a new computer come back.
@@ -124,12 +116,12 @@ impl App {
     }
     pub(super) fn choose(&mut self, id: &str) {
         let Some(p) = self.profile(id) else { return };
-        let (name, options) = (p.name.clone(), ConnectionOptions::from_profile(p));
-        self.chosen = Some(id.to_owned());
-        self.computer_box = name;
-        self.options = options;
-        self.combo_open = false;
-        self.resync();
+        let address = p.address.clone();
+        if self.chosen.as_deref() != Some(id) {
+            self.options = ConnectionOptions::from_profile(p);
+            self.chosen = Some(id.to_owned());
+        }
+        self.computer_box = address;
     }
     // ---------- computer dialog ----------
     pub(super) fn edit_computer(&mut self, id: Option<&str>, fresh: bool, address: &str) -> Task<Message> {
@@ -163,12 +155,15 @@ impl App {
             };
             form.address = p.address.clone();
             form.username = p.username.clone();
-            form.options = ConnectionOptions::from_profile(p);
+            form.options = if self.page == Page::Quick && self.chosen.as_ref() == Some(&p.id) {
+                self.options
+            } else {
+                ConnectionOptions::from_profile(p)
+            };
             form.favourite = p.favorite;
-        } else if fresh && self.layout == Layout::Simple {
+        } else if self.page == Page::Quick && (fresh || !address.is_empty()) {
             form.options = self.options;
         }
-        self.combo_open = false;
         self.dialogs.push(Dialog::Computer(form));
         Task::batch([
             operation::focus(Id::new(if fresh { FORM_USERNAME } else { FORM_NAME })),
@@ -237,17 +232,25 @@ impl App {
         profile.address = address;
         profile.username = form.username.trim().to_owned();
         profile.favorite = form.favourite;
-        form.options.apply_to_profile(&mut profile);
+        let saved_options = form.options;
+        saved_options.apply_to_profile(&mut profile);
         let connect_after = form.connect_after && !profile.username.is_empty();
         match self.backend.save_profile(profile) {
             Ok((library, saved)) => {
                 self.library = library;
                 self.dialogs.pop();
                 let forget = moved.map_or_else(Task::none, |key| self.forget_credentials(key, None));
-                // Editing the selected computer also refreshes its simple-layout options.
+                // Editing the selected computer also refreshes its Quick connect options.
                 // Leave another computer's unsaved selection and options alone.
-                if self.layout == Layout::Simple || self.chosen.as_deref() == Some(saved.as_str()) {
+                if self.page == Page::Quick || self.chosen.as_deref() == Some(saved.as_str()) {
                     self.choose(&saved);
+                    self.options = saved_options;
+                    self.quick_query.clear();
+                }
+                if self.page != Page::Quick {
+                    self.pending = Some(saved.clone());
+                    self.filter.clear();
+                    self.page = Page::Computers;
                 }
                 self.resync();
                 if connect_after {

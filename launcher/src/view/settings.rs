@@ -8,7 +8,6 @@ use iced::{Fill, Length, Padding, padding};
 
 use crate::app::{App, Details, HOST_USER, Message};
 use crate::host;
-use crate::library::Layout;
 use crate::style::{self, ICONS, Tokens, icon};
 
 use super::Element;
@@ -304,9 +303,8 @@ fn sharing<'a>(app: &'a App, t: Tokens) -> Vec<Element<'a>> {
     rows
 }
 
-/// The settings themselves, the same in the page and the dialog.
+/// Settings for the launcher and local desktop sharing.
 fn body(app: &App, t: Tokens) -> Column<'_, Message> {
-    let layout = Some(app.layout);
     let mut connecting = vec![setting_row(
         t,
         &ICONS.network,
@@ -320,50 +318,20 @@ fn body(app: &App, t: Tokens) -> Column<'_, Message> {
         Details::Protocol,
         "Protocol details",
         "Desktops open over reliable RDP-UDP using MS-RDPEUDP version 1 or 2 or MS-RDPEUDP2, \
-         shown on a desktop's tab as UDP v1, v2 and v3.",
+         shown beside the computer as UDP v1, v2 and v3.",
     ));
     column![
         group_title(t, "Appearance"),
         card(
             t,
-            vec![
-                switch_setting(
-                    t,
-                    &ICONS.palette,
-                    "Dark appearance",
-                    None,
-                    app.library.preferences.dark,
-                    Some(Message::SetDark),
-                ),
-                column![
-                    setting_row(
-                        t,
-                        &ICONS.layout,
-                        "Window layout",
-                        Some("How Win RDP opens. Every desktop still gets a window of its own.".into()),
-                        None,
-                    ),
-                    indented(column![
-                        choice_row(
-                            t,
-                            "Simple",
-                            "One small window: pick a computer, connect.",
-                            Layout::Simple,
-                            layout,
-                            Message::SetLayout,
-                        ),
-                        choice_row(
-                            t,
-                            "Full",
-                            "Sidebar, search, and a tab for every open desktop.",
-                            Layout::Full,
-                            layout,
-                            Message::SetLayout,
-                        ),
-                    ]),
-                ]
-                .into(),
-            ],
+            vec![switch_setting(
+                t,
+                &ICONS.palette,
+                "Dark appearance",
+                None,
+                app.library.preferences.dark,
+                Some(Message::SetDark),
+            ),],
         ),
         group_title(t, "Connecting to Windows"),
         card(t, connecting),
@@ -387,12 +355,6 @@ fn body(app: &App, t: Tokens) -> Column<'_, Message> {
     .spacing(4)
 }
 
-/// Settings as the full window's page, in a column no wider than reads comfortably.
-pub(super) fn page(app: &App, t: Tokens) -> Element<'_> {
-    container(body(app, t).max_width(880)).width(Fill).into()
-}
-
-/// Settings as a dialog over the simple window.
 pub(super) fn view(app: &App, t: Tokens) -> Element<'_> {
     let content = body(app, t).padding(Padding {
         top: 0.0,
@@ -408,7 +370,7 @@ pub(super) fn view(app: &App, t: Tokens) -> Element<'_> {
         t,
         560.0,
         Some("Settings"),
-        scroll(t, content).height(Length::Fixed(470.0)).into(),
+        scroll(t, content).height(Length::Fixed(390.0)).into(),
         footer.into(),
     )
 }

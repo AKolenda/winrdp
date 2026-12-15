@@ -13,10 +13,18 @@ use crate::style::{self, Tokens, bold, icon};
 
 use super::Element;
 
-pub(super) fn label<'a>(content: impl text::IntoFragment<'a>, size: f32, color: Color) -> text::Text<'a> {
+pub(super) fn label<'a>(
+    content: impl text::IntoFragment<'a>,
+    size: impl Into<iced::Pixels>,
+    color: Color,
+) -> text::Text<'a> {
     text(content).size(size).color(color)
 }
-pub(super) fn strong<'a>(content: impl text::IntoFragment<'a>, size: f32, color: Color) -> text::Text<'a> {
+pub(super) fn strong<'a>(
+    content: impl text::IntoFragment<'a>,
+    size: impl Into<iced::Pixels>,
+    color: Color,
+) -> text::Text<'a> {
     label(content, size, color).font(bold())
 }
 /// One line that never wraps; overflow is cut at the column edge.
@@ -47,18 +55,6 @@ pub(super) fn hrule<'a>(t: Tokens) -> Element<'a> {
         .style(style::rule(t))
         .into()
 }
-pub(super) fn pill<'a>(t: Tokens, content: String, udp: bool) -> Element<'a> {
-    let (bg, ink) = if udp {
-        (t.accent, t.accent_ink)
-    } else {
-        (t.line, t.mute)
-    };
-    container(strong(content, 10.5, ink))
-        .padding([1, 7])
-        .style(style::fill(bg, 99.0))
-        .into()
-}
-
 /// A button that swaps in a second rendering while hovered, so its icon can change colour too.
 pub(super) fn caption_button<'a>(t: Tokens, handle: &svg::Handle, message: Message, close: bool) -> Element<'a> {
     let make = |tint: Color| {
@@ -160,6 +156,35 @@ pub(super) fn input<'a>(
         .size(13)
         .style(style::field(t))
 }
+/// A disabled iced text input still participates in Tab traversal. While a dialog
+/// is open, paint the field as text so it cannot receive keyboard events or focus.
+pub(super) fn launcher_field<'a>(
+    t: Tokens,
+    value: &'a str,
+    placeholder: &'a str,
+    size: u16,
+    input: text_input::TextInput<'a, Message>,
+    covered: bool,
+) -> Element<'a> {
+    if covered {
+        let (text, ink) = if value.is_empty() {
+            (placeholder, t.mute)
+        } else {
+            (value, t.ink)
+        };
+        container(line(text, f32::from(size), ink, Fill))
+            .padding([8, 10])
+            .style(style::card(t, style::CONTROL))
+            .into()
+    } else {
+        input
+            .size(f32::from(size))
+            .padding([8, 10])
+            .style(style::field(t))
+            .into()
+    }
+}
+
 pub(super) fn field_label<'a>(t: Tokens, caption: &'a str, field: impl Into<Element<'a>>) -> Element<'a> {
     column![label(caption, 12.0, t.mute), field.into()].spacing(5).into()
 }
@@ -200,8 +225,35 @@ pub(super) fn dialog_frame<'a>(
     );
     container(content).max_width(width).style(style::dialog(t)).into()
 }
+/// A single mouse area handles both clicks so the first press reaches iced's double-click detector.
+pub(super) fn computer_row<'a>(
+    t: Tokens,
+    id: &str,
+    selected: bool,
+    content: impl Into<Element<'a>>,
+    activate: Message,
+) -> Element<'a> {
+    let background = if selected { t.selected } else { t.layer };
+    let row = container(content)
+        .width(Fill)
+        .style(style::fill(background, style::CONTROL));
+    let highlight =
+        container(Space::new().width(Fill).height(Fill)).style(style::fill(Color { a: 0.05, ..t.ink }, style::CONTROL));
+    iced::widget::mouse_area(hover(row, highlight))
+        .on_press(Message::Choose(id.to_owned()))
+        .on_double_click(activate)
+        .interaction(iced::mouse::Interaction::Pointer)
+        .into()
+}
+
 pub(super) fn footer_button<'a>(t: Tokens, caption: &'a str, primary: bool, message: Option<Message>) -> Element<'a> {
-    let ink = if primary { t.accent_ink } else { t.ink };
+    let ink = if message.is_none() {
+        t.mute
+    } else if primary {
+        t.accent_ink
+    } else {
+        t.ink
+    };
     let text = if primary {
         strong(caption, 13.0, ink)
     } else {

@@ -156,6 +156,7 @@ pub struct Preferences {
     /// libraries written by earlier versions still load, and dropped on save.
     #[serde(default, skip_serializing)]
     open_settings: bool,
+    // Round-trip the retired layout preference for older launchers.
     #[serde(default = "layout_simple")]
     pub layout: Layout,
     /// Retired: recorded whether the host side had been checked once, and nothing
@@ -226,14 +227,6 @@ pub struct Store {
     pub path: PathBuf,
 }
 impl Store {
-    /// The saved layout, read before the window opens so it opens at the right size.
-    pub fn layout_hint() -> Layout {
-        Store {
-            path: crate::backend::config_dir().join("computers.json"),
-        }
-        .load()
-        .map_or(Layout::Simple, |l| l.preferences.layout)
-    }
     pub fn load(&self) -> Result<Library, String> {
         if !self.path.exists() {
             return Ok(Library::default());

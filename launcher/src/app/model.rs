@@ -5,15 +5,14 @@ use zeroize::Zeroizing;
 
 use crate::backend::{Credentials, Transport};
 use crate::host;
-use crate::library::{Layout, Profile, format_resolution, parse_resolution};
+use crate::library::{Profile, format_resolution, parse_resolution};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    Quick,
     Computers,
     Favourites,
     Open,
-    /// Settings fill the content pane in the full layout; the simple one shows them as a dialog.
-    Settings,
 }
 /// The longer explanations in Settings, each folded under one line until asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,11 +102,12 @@ pub struct Session {
     pub(super) remembered: bool,
 }
 impl Session {
+    pub fn address(&self) -> &str {
+        &self.credentials.address
+    }
+
     pub fn label(&self) -> &str {
         self.transport.as_ref().map_or("", |t| t.label.as_str())
-    }
-    pub fn udp(&self) -> bool {
-        self.transport.as_ref().is_some_and(|t| t.transport == "udp")
     }
 }
 
@@ -225,16 +225,13 @@ pub enum Message {
     Tick,
     Drag,
     Minimize,
-    ToggleMaximize,
-    Resize(window::Direction),
     CloseRequested,
     Key(keyboard::Key, keyboard::Modifiers),
-    // simple layout
+    CommandHeld(bool),
+    // Quick connect
     BoxInput(String),
-    BoxSubmit,
-    ComboToggle,
-    ComboPick(String),
-    ComboDismiss,
+    BoxPaste(String),
+    ResetOptions,
     OptionsToggle,
     SetConnectionOption(ConnectionOption, bool),
     SetResolution(Option<(u16, u16)>),
@@ -243,12 +240,15 @@ pub enum Message {
     ConnectChosen,
     NewFromBox,
     EditChosen,
-    // full layout
+    // Saved computer picker
     ShowPage(Page),
     FilterInput(String),
+    FilterPaste(String),
     FilterSubmit,
     NewComputer,
     RowPressed(String),
+    SelectComputer,
+    ToggleFavourite(String),
     Disconnect(String),
     Edit(String),
     // dialogs
@@ -288,7 +288,6 @@ pub enum Message {
     CloseDialog,
     OpenSettings,
     ToggleDetails(Details),
-    SetLayout(Layout),
     SetDark(bool),
     // hosting
     HostRefresh,

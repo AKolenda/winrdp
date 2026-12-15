@@ -10,7 +10,7 @@ use iced::{Background, Border, Color, Font, Shadow, Theme, border, color, font};
 pub struct Tokens {
     /// The window behind everything: title bar and navigation.
     pub base: Color,
-    /// The content pane raised over the base, with a rounded top-left corner.
+    /// The body of the launcher.
     pub layer: Color,
     /// Cards, rows and dialogs on the layer.
     pub panel: Color,
@@ -29,14 +29,14 @@ pub struct Tokens {
 }
 pub const LIGHT: Tokens = Tokens {
     base: color!(0xF3F3F3),
-    layer: color!(0xF9F9F9),
+    layer: color!(0xFFFFFF),
     panel: color!(0xFFFFFF),
     ink: color!(0x1A1A1A),
     mute: color!(0x5F5F5F),
     line: color!(0xE5E5E5),
     hover: color!(0xEAEAEA),
-    selected: color!(0xE5E5E5),
-    accent: color!(0x005FB8),
+    selected: color!(0xCDE8FF),
+    accent: color!(0x0067C0),
     accent_ink: color!(0xFFFFFF),
     live: color!(0x0F7B0F),
     danger: color!(0xC42B1C),
@@ -46,13 +46,13 @@ pub const LIGHT: Tokens = Tokens {
 };
 pub const DARK: Tokens = Tokens {
     base: color!(0x202020),
-    layer: color!(0x272727),
+    layer: color!(0x1C1C1C),
     panel: color!(0x2D2D2D),
     ink: color!(0xFFFFFF),
     mute: color!(0xC5C5C5),
     line: color!(0x3A3A3A),
     hover: color!(0x353535),
-    selected: color!(0x333333),
+    selected: color!(0x17496C),
     accent: color!(0x60CDFF),
     accent_ink: color!(0x000000),
     live: color!(0x6CCB5F),
@@ -128,26 +128,21 @@ fn stroke_icon(view_box: u32, body: &str) -> svg::Handle {
 }
 pub struct Icons {
     pub logo: svg::Handle,
+    pub remote: svg::Handle,
+    pub moon: svg::Handle,
+    pub sun: svg::Handle,
+    pub up: svg::Handle,
     pub gear: svg::Handle,
     pub minimize: svg::Handle,
-    pub maximize: svg::Handle,
     pub close: svg::Handle,
-    pub expand: svg::Handle,
-    pub compact: svg::Handle,
-    pub tab_close: svg::Handle,
     pub chevron_down: svg::Handle,
     pub chevron_right: svg::Handle,
-    pub search: svg::Handle,
     pub monitor: svg::Handle,
-    pub add_computer: svg::Handle,
     pub star: svg::Handle,
     pub star_filled: svg::Handle,
-    pub play: svg::Handle,
-    pub pencil: svg::Handle,
     pub external: svg::Handle,
     pub refresh: svg::Handle,
     pub palette: svg::Handle,
-    pub layout: svg::Handle,
     pub share: svg::Handle,
     pub network: svg::Handle,
     pub info: svg::Handle,
@@ -156,29 +151,23 @@ pub struct Icons {
 pub static ICONS: LazyLock<Icons> = LazyLock::new(|| {
     Icons {
     logo: svg::Handle::from_memory(include_bytes!("../assets/winrdp.svg").as_slice()),
-    gear: stroke_icon(16, r#"<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/>"#),
+    remote: svg::Handle::from_memory(include_bytes!("../assets/remote.svg").as_slice()),
+    monitor: svg::Handle::from_memory(include_bytes!("../assets/monitor.svg").as_slice()),
+    moon: stroke_icon(20, r#"<path d="M16.9 12.5A7.6 7.6 0 0 1 7.5 3.1a7.4 7.4 0 1 0 9.4 9.4Z"/>"#),
+    up: stroke_icon(16,r#"<path d="m4 10 4-4 4 4"/>"#),
+    sun: stroke_icon(16, r#"<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/>"#),
+    gear: stroke_icon(24,r#"<path d="M10 2h4l.6 3 2 .9 2.6-1.3 2.2 3.5-2.1 2v3.5l2.1 2-2.2 3.5-2.6-1.2-2 .9L14 22h-4l-.6-3.2-2-.9-2.6 1.2-2.2-3.5 2.1-2v-3.5l-2.1-2 2.2-3.5L7.4 6l2-1z"/><circle cx="12" cy="12" r="3.5"/>"#),
     minimize: stroke_icon(16, r#"<path d="M3 8h10"/>"#),
-    maximize: stroke_icon(16, r#"<rect x="3.5" y="3.5" width="9" height="9"/>"#),
     close: stroke_icon(16, r#"<path d="m4 4 8 8m0-8-8 8"/>"#),
-    // Arrows out to the corners: switch to the full window. Arrows in: back to the simple one.
-    expand: stroke_icon(16, r#"<path d="M9.5 2.5h4v4m0-4L9 7M6.5 13.5h-4v-4m0 4L7 9"/>"#),
-    compact: stroke_icon(16, r#"<path d="M13.5 2.5 9 7m0-3.5V7h3.5M2.5 13.5 7 9m0 3.5V9H3.5"/>"#),
-    tab_close: stroke_icon(16, r#"<path d="m4.6 4.6 6.8 6.8m0-6.8-6.8 6.8"/>"#),
     chevron_down: stroke_icon(16, r#"<path d="m4 6 4 4 4-4"/>"#),
     chevron_right: stroke_icon(16, r#"<path d="m6 4 4 4-4 4"/>"#),
-    search: stroke_icon(20, r#"<circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/>"#),
-    monitor: stroke_icon(16, r#"<rect x="1.6" y="2.6" width="12.8" height="9" rx="1.4"/><path d="M6 13.7h4"/>"#),
-    add_computer: stroke_icon(48, r#"<rect x="7" y="9" width="34" height="24" rx="3"/><path d="M24 33v6m-9 0h18m-9-24v12m-6-6h12"/>"#),
     star: stroke_icon(16, STAR),
     star_filled: svg::Handle::from_memory(format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="#000" stroke="#000" stroke-width="1.45" stroke-linejoin="round">{STAR}</svg>"##
     ).into_bytes()),
-    play: stroke_icon(16, r#"<rect x="1.6" y="2.6" width="12.8" height="10.8" rx="1.4"/><path d="M1.6 5.4h12.8"/>"#),
-    pencil: stroke_icon(16, r#"<path d="M10.8 2.6 13.4 5.2 5.6 13H3v-2.6z"/><path d="m9.4 4 2.6 2.6"/>"#),
     external: stroke_icon(16, r#"<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>"#),
     refresh: stroke_icon(16, r#"<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"/>"#),
     palette: stroke_icon(16, r#"<path d="M8 1.8a6.2 6.2 0 1 0 0 12.4c1 0 1.4-.6 1.4-1.3 0-1-.9-1.2-.9-2s.6-1.3 1.5-1.3h1.6a2.6 2.6 0 0 0 2.6-2.6C14.2 4.3 11.4 1.8 8 1.8z"/><circle cx="5" cy="7" r=".6"/><circle cx="7.2" cy="4.6" r=".6"/><circle cx="10.3" cy="5" r=".6"/>"#),
-    layout: stroke_icon(16, r#"<rect x="1.6" y="2.6" width="12.8" height="10.8" rx="1.4"/><path d="M6 2.6v10.8"/>"#),
     share: stroke_icon(16, r#"<rect x="1.6" y="2.6" width="12.8" height="9" rx="1.4"/><path d="M6 13.7h4M8 9.4V5m-2 2 2-2 2 2"/>"#),
     network: stroke_icon(16, r#"<circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.8 1.7 2.6 3.8 2.6 6.2S9.8 12.5 8 14.2C6.2 12.5 5.4 10.4 5.4 8S6.2 3.5 8 1.8z"/>"#),
     info: stroke_icon(16, r#"<circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.9v.1"/>"#),
@@ -263,7 +252,7 @@ pub fn primary(t: Tokens) -> impl Fn(&Theme, button::Status) -> button::Style {
         // Disabled, an accent button turns neutral rather than a washed-out accent.
         if s == button::Status::Disabled {
             return button::Style {
-                background: Some(t.selected.into()),
+                background: Some(t.line.into()),
                 text_color: Color { a: 0.7, ..t.mute },
                 border: outline(Color::TRANSPARENT, 0.0, CONTROL),
                 shadow: Shadow::default(),
@@ -305,7 +294,7 @@ pub fn link(t: Tokens) -> impl Fn(&Theme, button::Status) -> button::Style {
         }
     }
 }
-/// Minimize, maximize and close in the caption; close turns red.
+/// Minimize and close in the caption; close turns red.
 pub fn caption(t: Tokens, close: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hovered = matches!(s, button::Status::Hovered | button::Status::Pressed);
@@ -323,76 +312,6 @@ pub fn caption(t: Tokens, close: bool) -> impl Fn(&Theme, button::Status) -> but
         }
     }
 }
-pub fn nav(t: Tokens, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, s| {
-        let hovered = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        let fill = if active {
-            Some(t.selected)
-        } else if hovered {
-            Some(t.hover)
-        } else {
-            None
-        };
-        button::Style {
-            background: fill.map(Background::Color),
-            text_color: t.ink,
-            border: outline(Color::TRANSPARENT, 0.0, CONTROL),
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    }
-}
-/// A computer in the library: a card of its own that lightens under the pointer.
-pub fn row_card(t: Tokens) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, s| {
-        let hovered = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(if hovered { t.hover } else { t.panel }.into()),
-            text_color: t.ink,
-            border: outline(t.line, 1.0, SURFACE),
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    }
-}
-/// A whole list row that acts as one button.
-pub fn row(t: Tokens, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, s| {
-        let hovered = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        let fill = if selected {
-            Some(t.selected)
-        } else if hovered {
-            Some(t.hover)
-        } else {
-            None
-        };
-        button::Style {
-            background: fill.map(Background::Color),
-            text_color: t.ink,
-            border: outline(Color::TRANSPARENT, 0.0, 3.0),
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    }
-}
-/// Connect / Disconnect in a list row.
-pub fn go(t: Tokens, live: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, s| {
-        let hovered = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        let tone = if live { t.danger } else { t.accent };
-        if hovered {
-            button_base(s, Some(tone), None, t.accent_ink, Color::TRANSPARENT)
-        } else {
-            button_base(s, Some(t.panel), None, tone, t.line)
-        }
-    }
-}
-
-/// Connect / Disconnect filled while its row is hovered, as the whole row is one target.
-pub fn go_hovered(t: Tokens, live: bool, row_hovered: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme, s| go(t, live)(theme, if row_hovered { button::Status::Hovered } else { s })
-}
-
 // ---------- containers ----------
 pub fn background(t: Tokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -408,17 +327,16 @@ pub fn card(t: Tokens, r: f32) -> impl Fn(&Theme) -> container::Style {
         ..container::Style::default()
     }
 }
-/// The content pane beside the navigation: a lighter layer whose top-left corner is rounded.
-pub fn layer(t: Tokens) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(t.layer.into()),
-        text_color: Some(t.ink),
-        border: Border {
-            color: t.line,
-            width: 1.0,
-            radius: border::Radius::default().top_left(SURFACE),
-        },
-        ..container::Style::default()
+pub fn header(t: Tokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let tint = if t.dark { color!(0x202D3D) } else { color!(0xEEF6FF) };
+        let gradient = iced::gradient::Linear::new(iced::Degrees(165.0))
+            .add_stop(0.0, tint)
+            .add_stop(0.95, t.layer);
+        container::Style {
+            background: Some(gradient.into()),
+            ..Default::default()
+        }
     }
 }
 /// The simple window's content: the lighter layer, edge to edge.
@@ -428,26 +346,6 @@ pub fn layer_plain(t: Tokens) -> impl Fn(&Theme) -> container::Style {
         text_color: Some(t.ink),
         ..container::Style::default()
     }
-}
-/// A card in its own fill, for list items that show hover and selection.
-pub fn card_fill(t: Tokens, fill: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(fill.into()),
-        border: outline(t.line, 1.0, SURFACE),
-        ..container::Style::default()
-    }
-}
-/// The rounded square behind a row's or a setting's icon.
-pub fn tile(t: Tokens, tint: Option<Color>) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(tint.map_or(t.selected, |c| Color { a: 0.18, ..c }).into()),
-        border: outline(Color::TRANSPARENT, 0.0, CONTROL),
-        ..container::Style::default()
-    }
-}
-/// The accent mark left of the selected navigation item.
-pub fn marker(t: Tokens) -> impl Fn(&Theme) -> container::Style {
-    fill(t.accent, 2.0)
 }
 pub fn dialog(t: Tokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -495,14 +393,6 @@ pub fn fill(c: Color, r: f32) -> impl Fn(&Theme) -> container::Style {
 pub fn rule(t: Tokens) -> impl Fn(&Theme) -> container::Style {
     fill(t.line, 0.0)
 }
-pub fn popup(t: Tokens) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(t.panel.into()),
-        border: outline(raised_line(t), 1.0, SURFACE),
-        ..container::Style::default()
-    }
-}
-
 /// A thin scroller in the line colour, darker while it is used; no rail.
 pub fn scrollbar(t: Tokens) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
     move |_, s| {
@@ -545,7 +435,7 @@ pub fn field(t: Tokens) -> impl Fn(&Theme, text_input::Status) -> text_input::St
             if matches!(s, text_input::Status::Focused { .. }) {
                 t.accent
             } else {
-                t.line
+                raised_line(t)
             },
             1.0,
             CONTROL,
@@ -583,17 +473,6 @@ pub fn pick_menu(t: Tokens) -> impl Fn(&Theme) -> menu::Style {
         selected_text_color: t.ink,
         selected_background: t.selected.into(),
         shadow: Shadow::default(),
-    }
-}
-/// A borderless input inside a drawn frame (the Computer box, the search field).
-pub fn bare_field(t: Tokens) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
-    move |_, _| text_input::Style {
-        background: Color::TRANSPARENT.into(),
-        border: Border::default(),
-        icon: t.mute,
-        placeholder: t.mute,
-        value: t.ink,
-        selection: Color { a: 0.35, ..t.accent },
     }
 }
 pub fn check(t: Tokens) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style {
