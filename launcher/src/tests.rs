@@ -29,8 +29,8 @@ use iced_test::selector::{Candidate, Target};
 use iced_test::simulator::{click, press_key, release_key};
 
 use crate::app::{
-    App, COMPUTER_BOX, ComputerForm, Dialog, FILTER, FORM_NAME, FORM_USERNAME, Message, PASSWORD, Page,
-    looks_like_address, relative_date, window_size,
+    App, COMPUTER_BOX, ComputerForm, Dialog, FILTER, FORM_NAME, FORM_USERNAME, Message, PASSWORD, Page, WINDOW_SIZE,
+    looks_like_address, relative_date,
 };
 use crate::backend::{Backend, CredentialFuture, Credentials, Demo, Ended, Live, Report, Status, Transport};
 use crate::library::{Layout, Library, Preferences, Profile, format_iso, parse_iso};
@@ -136,7 +136,7 @@ impl Backend for Shared {
     }
 }
 
-/// The launcher window over a [`Demo`] backend, at the size the app gives its layout.
+/// The launcher window over a [`Demo`] backend, at its native size.
 struct Launcher {
     app: App,
     demo: Rc<RefCell<Demo>>,
@@ -145,9 +145,8 @@ struct Launcher {
 }
 
 impl Launcher {
-    fn open(mut demo: Demo, layout: Layout) -> Self {
+    fn open(demo: Demo) -> Self {
         let tokio = TOKIO.enter();
-        demo.library.preferences.layout = layout;
         let demo = Rc::new(RefCell::new(demo));
         let backend_errors = Rc::new(RefCell::new(BackendErrors::default()));
         let (app, error) = App::new(Box::new(Shared {
@@ -164,11 +163,12 @@ impl Launcher {
     }
     /// The simple window with the two computers the web launcher's checks used.
     fn simple() -> Self {
-        Self::open(two_computers(), Layout::Simple)
+        Self::open(two_computers())
     }
-    /// The full workspace with the same two computers.
-    fn full() -> Self {
-        Self::open(two_computers(), Layout::Full)
+    fn browse() -> Self {
+        let mut launcher = Self::simple();
+        let _ = launcher.click("Browse");
+        launcher
     }
 
     // ---------- driving the window ----------
@@ -180,7 +180,7 @@ impl Launcher {
             default_text_size: 13.into(),
             ..Settings::default()
         };
-        Simulator::with_size(settings, window_size(self.app.layout).1, view::view(&self.app))
+        Simulator::with_size(settings, WINDOW_SIZE, view::view(&self.app))
     }
     /// Runs one interaction against the current view, then applies the messages it
     /// produced. Immediate in-memory keyring replies run; focus moves, timers, window
@@ -199,8 +199,7 @@ impl Launcher {
     fn update(&mut self, message: Message) {
         let credentials = matches!(
             message,
-            Message::BoxSubmit
-                | Message::ConnectChosen
+            Message::ConnectChosen
                 | Message::Activate(_)
                 | Message::FilterSubmit
                 | Message::RowPressed(_)
@@ -260,11 +259,6 @@ impl Launcher {
             press(ui, spot(bounds));
         })
     }
-    /// Settings' radio buttons draw no text of their own; each sits left of its choice's title.
-    fn click_choice(&mut self, title: &str) {
-        let messages = self.click_at(title, |title| Point::new(title.x - 20.0, title.y + 8.0));
-        assert!(!messages.is_empty(), "no radio button left of {title:?}");
-    }
     /// Settings' switches draw no text of their own; each sits right of its label.
     fn click_switch(&mut self, label: &str) {
         let messages = self.click_at(label, |label| {
@@ -274,26 +268,15 @@ impl Launcher {
     }
     /// The close button in the top-right corner of the window's own title bar.
     fn close_window(&mut self) {
-        let width = window_size(self.app.layout).1.width;
+        let width = WINDOW_SIZE.width;
         let messages = self.act(|ui| press(ui, Point::new(width - 22.0, 20.0)));
         assert!(
             messages.iter().any(|m| matches!(m, Message::CloseRequested)),
             "the title bar's close button is expected in the top-right corner"
         );
     }
-    /// The arrows button left of the title bar's other buttons: beside Settings in the
-    /// simple window, beside Minimize in the full one.
-    fn toggle_layout(&mut self) {
-        let width = window_size(self.app.layout).1.width;
-        let messages = self.act(|ui| press(ui, Point::new(width - 154.0, 20.0)));
-        assert!(
-            messages.iter().any(|m| matches!(m, Message::SetLayout(_))),
-            "the layout button is expected left of the title bar's other buttons"
-        );
-    }
     /// Replaces the text of a field, as selecting all and typing does.
     fn type_into(&mut self, field: &'static str, text: &str) {
-        self.dismiss_suggestions();
         let _ = self.act(|ui| {
             focus(ui, field);
             replace(ui, text);
@@ -301,61 +284,35 @@ impl Launcher {
     }
     /// Types into a field and presses Enter there.
     fn enter(&mut self, field: &'static str, text: &str) {
-        self.dismiss_suggestions();
         let _ = self.act(|ui| {
             focus(ui, field);
             replace(ui, text);
             let _ = ui.tap_key(Named::Enter);
         });
     }
-    /// The Computer box's suggestions lie over the Recent list; the simulator does not run
-    /// the subscription that closes them on a stray click, so Escape closes them first.
-    fn dismiss_suggestions(&mut self) {
-        if self.app.combo_open {
-            self.press(Named::Escape);
-        }
-    }
     /// A key pressed anywhere in the window. The app hears keys through a subscription,
     /// which the simulator does not run, so the key goes to `update` directly.
     fn press(&mut self, key: Named) {
         let _ = self.app.update(Message::Key(Key::Named(key), Modifiers::empty()));
     }
-    /// Ctrl+, opens Settings from either layout.
+    /// Ctrl+, opens Settings from the launcher.
     fn open_settings(&mut self) {
         let _ = self
             .app
             .update(Message::Key(Key::Character(",".into()), Modifiers::COMMAND));
         assert!(self.shows("Settings"));
     }
-    fn change_layout(&mut self, layout: Layout) {
-        self.open_settings();
-        self.click_choice(match layout {
-            Layout::Simple => "Simple",
-            Layout::Full => "Full",
-        });
-        // Settings follow the switch: a dialog in the simple window, a page in the full one.
-        if self.app.dialogs.iter().any(|d| matches!(d, Dialog::Settings)) {
-            let _ = self.click("Close");
-        } else {
-            let _ = self.click("Computers");
-        }
-        assert_eq!(self.app.layout, layout);
-    }
     /// Filters the workspace to one computer, then opens its edit button.
-    fn edit_in_full(&mut self, name: &str) {
-        assert_eq!(self.app.layout, Layout::Full);
+    fn edit_in_browse(&mut self, name: &str) {
+        assert_eq!(self.app.page, Page::Computers);
         self.type_into(FILTER, name);
         let _ = self.click("Edit");
         assert_eq!(self.computer_form().name, name);
     }
     /// Opens a saved computer the way a user does and signs in; returns the new session.
     fn connect(&mut self, name: &str, password: &str) -> String {
-        // In the simple window a click picks the computer and Connect opens it; in the
-        // full workspace a click on its row does both.
         let _ = self.click(name);
-        if self.app.layout == Layout::Simple {
-            let _ = self.click("Connect");
-        }
+        let _ = self.click("Connect");
         assert!(self.shows(&format!("Connect to {name}")));
         self.type_into(PASSWORD, password);
         let _ = self.click("Connect");
@@ -568,10 +525,10 @@ fn startup_does_not_touch_inbound_sharing() {
 }
 
 #[test]
-fn the_empty_computer_box_shows_an_ip_address_example() {
+fn the_empty_computer_box_hints_at_supported_input() {
     let launcher = Launcher::simple();
     assert!(launcher.app.computer_box.is_empty());
-    assert_eq!(launcher.field(COMPUTER_BOX), "10.0.0.7");
+    assert_eq!(launcher.field(COMPUTER_BOX), "Computer name or IP address");
 }
 
 #[test]
@@ -685,7 +642,7 @@ fn options_for_a_new_computer_survive_typing_past_a_saved_one() {
         computers: vec![computer("Office PC", "192.0.2.10", "alex")],
         ..Library::default()
     });
-    let mut launcher = Launcher::open(demo, Layout::Simple);
+    let mut launcher = Launcher::open(demo);
     let _ = launcher.click("Show options");
     let _ = launcher.click("Share the clipboard");
     // Typed one key at a time: "1" alone names the saved computer and brings its options.
@@ -700,10 +657,11 @@ fn options_for_a_new_computer_survive_typing_past_a_saved_one() {
 fn one_click_after_typing_reaches_the_button_it_is_on() {
     let mut launcher = Launcher::simple();
     launcher.type_into(COMPUTER_BOX, "Office");
-    assert!(launcher.app.combo_open, "typing opens the suggestions");
+    assert!(launcher.shows("Matching computers"));
+    assert!(launcher.shows("Office PC"));
+    assert!(!launcher.shows("Lab"));
     let _ = launcher.click("Connect");
     assert!(launcher.shows("Connect to Office PC"));
-    assert!(!launcher.app.combo_open);
 }
 
 #[test]
@@ -765,8 +723,8 @@ fn a_refused_sign_in_reopens_the_password_dialog_saying_why_with_an_empty_field(
 
 #[test]
 fn a_fixed_resolution_is_chosen_from_the_list_and_saved() {
-    let mut launcher = Launcher::full();
-    launcher.edit_in_full("Office PC");
+    let mut launcher = Launcher::browse();
+    launcher.edit_in_browse("Office PC");
     assert!(launcher.shows("Resolution"));
     // The drop-down draws its entries itself; the choice arrives as the message it sends.
     let _ = launcher.app.update(Message::FormResolution(Some((1920, 1080))));
@@ -814,9 +772,7 @@ impl Launcher {
     /// Signs in to a computer with Remember ticked; returns the new session.
     fn connect_remembering(&mut self, name: &str, password: &str) -> String {
         let _ = self.click(name);
-        if self.app.layout == Layout::Simple {
-            let _ = self.click("Connect");
-        }
+        let _ = self.click("Connect");
         self.type_into(PASSWORD, password);
         let _ = self.click("Remember this password");
         let _ = self.click("Connect");
@@ -899,9 +855,9 @@ fn a_failed_keyring_save_still_connects_and_says_so() {
 
 #[test]
 fn a_remembered_password_can_be_forgotten_from_the_computer_dialog() {
-    let mut launcher = Launcher::full();
+    let mut launcher = Launcher::browse();
     launcher.remember("Office PC", "dummy-test-only");
-    launcher.edit_in_full("Office PC");
+    launcher.edit_in_browse("Office PC");
     assert!(launcher.shows("A password is remembered for this computer."));
 
     let _ = launcher.click("Forget");
@@ -916,7 +872,7 @@ fn editing_credentials_discards_pending_password_presence() {
         Message::FormAddress("192.0.2.99".into()),
         Message::FormUsername("someone-else".into()),
     ] {
-        let mut launcher = Launcher::full();
+        let mut launcher = Launcher::browse();
         launcher.remember("Office PC", "original-secret");
         let profile = launcher.saved("Office PC");
         let (reply, pending) = iced::futures::channel::oneshot::channel();
@@ -942,9 +898,9 @@ fn editing_credentials_hides_loaded_presence_and_rejects_a_queued_forget() {
         Message::FormAddress("192.0.2.99".into()),
         Message::FormUsername("someone-else".into()),
     ] {
-        let mut launcher = Launcher::full();
+        let mut launcher = Launcher::browse();
         launcher.remember("Office PC", "original-secret");
-        launcher.edit_in_full("Office PC");
+        launcher.edit_in_browse("Office PC");
         assert!(launcher.shows("Forget"));
         launcher.update(change);
         let forget_visible = launcher.shows("Forget");
@@ -958,10 +914,10 @@ fn editing_credentials_hides_loaded_presence_and_rejects_a_queued_forget() {
 
 #[test]
 fn editing_credentials_back_to_the_saved_identity_restores_forget() {
-    let mut launcher = Launcher::full();
+    let mut launcher = Launcher::browse();
     launcher.remember("Office PC", "original-secret");
     let profile = launcher.saved("Office PC");
-    launcher.edit_in_full("Office PC");
+    launcher.edit_in_browse("Office PC");
     launcher.update(Message::FormName("A different display name".into()));
     launcher.update(Message::FormAddress(format!(" {} ", profile.address)));
     assert!(
@@ -982,9 +938,9 @@ fn editing_credentials_back_to_the_saved_identity_restores_forget() {
 #[test]
 fn moving_a_computer_to_another_address_or_account_forgets_its_password() {
     for (field, value) in [("address", "192.0.2.99"), ("username", "someone-else")] {
-        let mut launcher = Launcher::full();
+        let mut launcher = Launcher::browse();
         launcher.remember("Office PC", "dummy-test-only");
-        launcher.edit_in_full("Office PC");
+        launcher.edit_in_browse("Office PC");
         let message = match field {
             "address" => Message::FormAddress(value.into()),
             _ => Message::FormUsername(value.into()),
@@ -998,11 +954,11 @@ fn moving_a_computer_to_another_address_or_account_forgets_its_password() {
 #[test]
 fn a_failed_forget_never_reuses_the_old_secret_after_retargeting_or_restart() {
     for (field, value) in [("address", "192.0.2.99"), ("username", "someone-else")] {
-        let mut launcher = Launcher::full();
+        let mut launcher = Launcher::browse();
         launcher.remember("Office PC", "old-account-secret");
         let old = Credentials::from(&launcher.saved("Office PC"));
         launcher.backend_errors.borrow_mut().forget_password = Some("The keyring is locked.".into());
-        launcher.edit_in_full("Office PC");
+        launcher.edit_in_browse("Office PC");
         launcher.update(match field {
             "address" => Message::FormAddress(value.into()),
             _ => Message::FormUsername(value.into()),
@@ -1018,8 +974,9 @@ fn a_failed_forget_never_reuses_the_old_secret_after_retargeting_or_restart() {
         // Reopen with the persisted library and the unchanged keyring contents.
         let mut demo = Demo::with(launcher.demo.borrow().library.clone());
         demo.passwords = launcher.demo.borrow().passwords.clone();
-        let mut reopened = Launcher::open(demo, Layout::Full);
+        let mut reopened = Launcher::open(demo);
         let _ = reopened.click("Office PC");
+        let _ = reopened.click("Connect");
         assert!(
             reopened.app.sessions.is_empty(),
             "{field}: old secret must not launch the new account"
@@ -1113,10 +1070,10 @@ fn keyring_completion_debug_output_redacts_passwords() {
 
 #[test]
 fn removing_a_computer_forgets_its_password() {
-    let mut launcher = Launcher::full();
+    let mut launcher = Launcher::browse();
     launcher.remember("Office PC", "dummy-test-only");
     let id = launcher.saved("Office PC").id;
-    launcher.edit_in_full("Office PC");
+    launcher.edit_in_browse("Office PC");
     let _ = launcher.click("Remove");
     let _ = launcher.click("Remove");
     assert!(!launcher.demo.borrow().passwords.keys().any(|key| key.profile_id == id));
@@ -1150,26 +1107,35 @@ fn typing_a_saved_name_restores_its_options() {
     assert!(!launcher.app.options.clipboard);
     launcher.type_into(COMPUTER_BOX, "Office PC");
     assert!(launcher.app.options.clipboard, "Office PC shares the clipboard");
-    assert!(launcher.shows("Signing in as "));
+    assert!(launcher.shows("User name"));
+    let _ = launcher.click("Share the clipboard");
+    let _ = launcher.click("Hide options");
+    let _ = launcher.click("Office PC");
+    assert!(!launcher.app.options.clipboard);
+    assert_eq!(launcher.field(COMPUTER_BOX), "192.0.2.10");
+    assert!(
+        !launcher.shows("Lab"),
+        "selecting a match keeps the row order stable for a second click"
+    );
 }
 
 #[test]
-fn editing_the_selected_computer_in_full_updates_the_next_simple_connection() {
+fn editing_the_selected_computer_in_browse_updates_the_next_simple_connection() {
     let mut launcher = Launcher::simple();
     let _ = launcher.click("Office PC");
-    launcher.change_layout(Layout::Full);
-    launcher.edit_in_full("Office PC");
+    let _ = launcher.click("Browse");
+    launcher.edit_in_browse("Office PC");
     let _ = launcher.click("Share the clipboard");
     let _ = launcher.click("Save");
     assert!(!launcher.saved("Office PC").clipboard);
 
-    launcher.change_layout(Layout::Simple);
+    let _ = launcher.click("Back");
     let _ = launcher.click("Connect");
 
     assert!(launcher.shows("Connect to Office PC"));
     assert!(
         !launcher.saved("Office PC").clipboard,
-        "connecting must keep the options saved in the full workspace"
+        "connecting must keep the options saved in Browse"
     );
     launcher.type_into(PASSWORD, "dummy-test-only");
     let _ = launcher.click("Connect");
@@ -1177,7 +1143,7 @@ fn editing_the_selected_computer_in_full_updates_the_next_simple_connection() {
 }
 
 #[test]
-fn editing_another_computer_in_full_preserves_simple_connection_drafts() {
+fn editing_another_computer_in_browse_preserves_simple_connection_drafts() {
     // Both an existing computer's unsaved options and a new computer's draft survive.
     for computer_box in ["Lab", "192.0.2.30"] {
         let mut launcher = Launcher::simple();
@@ -1187,11 +1153,11 @@ fn editing_another_computer_in_full_preserves_simple_connection_drafts() {
         let draft = launcher.app.options;
         let chosen = launcher.app.chosen.clone();
 
-        launcher.change_layout(Layout::Full);
-        launcher.edit_in_full("Office PC");
+        let _ = launcher.click("Browse");
+        launcher.edit_in_browse("Office PC");
         let _ = launcher.click("Play remote audio here");
         let _ = launcher.click("Save");
-        launcher.change_layout(Layout::Simple);
+        let _ = launcher.click("Back");
 
         assert_eq!(launcher.field(COMPUTER_BOX), computer_box);
         assert_eq!(launcher.app.chosen, chosen);
@@ -1217,8 +1183,7 @@ fn clearing_the_computer_box_disables_connect() {
 fn new_computer_keeps_the_typed_address_and_a_blank_name() {
     let mut launcher = Launcher::simple();
     launcher.type_into(COMPUTER_BOX, "192.0.2.40");
-    let _ = launcher.click("Show options");
-    let _ = launcher.click("New computer\u{2026}");
+    let _ = launcher.click("Add PC");
     assert!(launcher.shows("New computer"));
     assert_eq!(launcher.computer_form().name, "");
     assert_eq!(launcher.address_field(), "192.0.2.40");
@@ -1228,8 +1193,7 @@ fn new_computer_keeps_the_typed_address_and_a_blank_name() {
 fn removing_a_computer_asks_first_then_removes_it() {
     let mut launcher = Launcher::simple();
     let _ = launcher.click("Lab");
-    let _ = launcher.click("Show options");
-    let _ = launcher.click("Edit\u{2026}");
+    let _ = launcher.click("Change");
     let _ = launcher.click("Remove");
     assert!(launcher.shows("Remove this computer?"));
     assert_eq!(
@@ -1247,8 +1211,7 @@ fn failing_to_remove_a_computer_keeps_it_selected() {
     let mut launcher = Launcher::simple();
     let _ = launcher.click("Lab");
     let selected = launcher.app.chosen.clone();
-    let _ = launcher.click("Show options");
-    let _ = launcher.click("Edit\u{2026}");
+    let _ = launcher.click("Change");
     let _ = launcher.click("Remove");
     launcher.backend_errors.borrow_mut().delete_profile = Some("The computer could not be removed.".into());
 
@@ -1257,7 +1220,7 @@ fn failing_to_remove_a_computer_keeps_it_selected() {
     assert!(launcher.shows("The computer could not be removed."));
     assert_eq!(launcher.saved_names(), ["Office PC", "Lab"]);
     assert_eq!(launcher.app.chosen, selected);
-    assert_eq!(launcher.field(COMPUTER_BOX), "Lab");
+    assert_eq!(launcher.field(COMPUTER_BOX), "192.0.2.20");
 }
 
 #[test]
@@ -1268,51 +1231,47 @@ fn closing_the_window_with_nothing_open_does_not_ask() {
 }
 
 #[test]
-fn the_title_bar_switches_between_the_simple_and_full_windows() {
-    let mut launcher = Launcher::simple();
-    launcher.toggle_layout();
-    assert_eq!(launcher.app.layout, Layout::Full);
-    assert_eq!(launcher.demo.borrow().library.preferences.layout, Layout::Full);
-    assert!(launcher.shows("Favourites"), "the window changed to the full layout");
-
-    launcher.toggle_layout();
-    assert_eq!(launcher.app.layout, Layout::Simple);
-    assert_eq!(launcher.demo.borrow().library.preferences.layout, Layout::Simple);
-}
-
-// ---------- settings ----------
-
-#[test]
-fn choosing_the_full_layout_in_settings_saves_it() {
-    let mut launcher = Launcher::simple();
+fn browse_selects_an_address_and_back_keeps_the_previous_choice() {
+    let mut launcher = Launcher::browse();
+    let _ = launcher.click("Lab");
+    let _ = launcher.click("Select");
+    assert_eq!(launcher.field(COMPUTER_BOX), "192.0.2.20");
+    let _ = launcher.click("Browse");
+    launcher.type_into(FILTER, "Office");
     launcher.open_settings();
-    launcher.click_choice("Full");
-    assert_eq!(launcher.demo.borrow().library.preferences.layout, Layout::Full);
-    assert!(launcher.shows("Favourites"), "the window changed to the full layout");
-    assert_eq!(launcher.app.page, Page::Settings, "Settings stay open, now as a page");
-    assert!(launcher.app.dialogs.is_empty());
+    assert!(launcher.ui().find(Id::new(FILTER)).is_err());
+    launcher.press(Named::Escape);
+    assert_eq!(launcher.field(FILTER), "Office");
+    let _ = launcher.click("Office PC");
+    let _ = launcher.click("Back");
+    assert_eq!(launcher.field(COMPUTER_BOX), "192.0.2.20");
 }
 
 #[test]
-fn failing_to_save_a_layout_keeps_the_previous_window_and_preference() {
+fn the_previous_full_preference_opens_quick_connect() {
+    let mut demo = two_computers();
+    demo.library.preferences.layout = Layout::Full;
+    let launcher = Launcher::open(demo);
+    assert!(launcher.shows("Remote Desktop Connection"));
+    assert!(launcher.shows("Browse"));
+    assert!(launcher.shows("Office PC"));
+}
+
+#[test]
+fn failing_to_save_preferences_keeps_the_previous_theme() {
     let mut launcher = Launcher::simple();
     launcher.open_settings();
     launcher.backend_errors.borrow_mut().save_preferences = Some("The preferences could not be saved.".into());
-
-    launcher.click_choice("Full");
-
+    let _ = launcher.click("Dark appearance");
     assert!(launcher.shows("The preferences could not be saved."));
-    assert_eq!(launcher.app.layout, Layout::Simple);
-    assert_eq!(launcher.app.library.preferences.layout, Layout::Simple);
-    assert_eq!(launcher.demo.borrow().library.preferences.layout, Layout::Simple);
+    assert!(!launcher.app.library.preferences.dark);
+    assert!(!launcher.demo.borrow().library.preferences.dark);
 }
 
 #[test]
 fn settings_choices_answer_to_a_click_on_their_words() {
     let mut launcher = Launcher::simple();
     launcher.open_settings();
-    let _ = launcher.click("Full");
-    assert_eq!(launcher.demo.borrow().library.preferences.layout, Layout::Full);
     let _ = launcher.click("Dark appearance");
     assert!(launcher.demo.borrow().library.preferences.dark);
 }
@@ -1326,11 +1285,11 @@ fn the_dark_switch_saves_the_preference() {
     assert!(launcher.app.tokens().dark);
 }
 
-// ---------- the full workspace ----------
+// ---------- Browse ----------
 
 #[test]
 fn search_enter_on_an_address_opens_the_computer_dialog_with_that_address() {
-    let mut launcher = Launcher::full();
+    let mut launcher = Launcher::browse();
     launcher.enter(FILTER, "192.0.2.50");
     assert!(launcher.shows("Finish this computer"));
     assert_eq!(launcher.address_field(), "192.0.2.50");
@@ -1339,7 +1298,7 @@ fn search_enter_on_an_address_opens_the_computer_dialog_with_that_address() {
 
 #[test]
 fn computer_names_are_shown_literally() {
-    let mut launcher = Launcher::full();
+    let mut launcher = Launcher::browse();
     launcher.enter(FILTER, "192.0.2.50");
     launcher.type_into(FORM_NAME, "Test PC <script>");
     let _ = launcher.click("Save");
@@ -1349,14 +1308,14 @@ fn computer_names_are_shown_literally() {
 
 #[test]
 fn open_now_with_nothing_open_says_so() {
-    let mut launcher = Launcher::full();
-    let _ = launcher.click("Open now");
+    let mut launcher = Launcher::browse();
+    let _ = launcher.click("Connected");
     assert!(launcher.shows("Nothing open right now"));
 }
 
 #[test]
 fn disconnecting_a_connected_desktop_asks_first_then_ends_its_session() {
-    let mut launcher = Launcher::full();
+    let mut launcher = Launcher::simple();
     let session = launcher.connect("Office PC", "dummy-test-only");
     launcher.answer(&session);
     let _ = launcher.click("Disconnect");
@@ -1369,7 +1328,7 @@ fn disconnecting_a_connected_desktop_asks_first_then_ends_its_session() {
 
 #[test]
 fn disconnecting_a_desktop_still_connecting_does_not_ask() {
-    let mut launcher = Launcher::full();
+    let mut launcher = Launcher::simple();
     let session = launcher.connect("Office PC", "dummy-test-only");
     let _ = launcher.click("Disconnect");
     assert!(launcher.app.dialogs.is_empty());
@@ -1378,7 +1337,7 @@ fn disconnecting_a_desktop_still_connecting_does_not_ask() {
 
 #[test]
 fn closing_the_window_with_desktops_open_asks_then_disconnects_them_all() {
-    let mut launcher = Launcher::full();
+    let mut launcher = Launcher::simple();
     let mut open = vec![
         launcher.connect("Office PC", "dummy-test-only"),
         launcher.connect("Lab", "dummy-test-only"),
@@ -1453,12 +1412,13 @@ fn screenshots() {
     // Dark, as the website's guided tour shows it on the blue hero.
     let mut sample = Demo::sample();
     sample.library.preferences.dark = true;
-    let simple = Launcher::open(sample, Layout::Simple);
+    let simple = Launcher::open(sample);
     write("website/public/assets/launcher.png", &simple.png());
 
-    let mut full = Launcher::open(Demo::sample(), Layout::Full);
+    let mut full = Launcher::open(Demo::sample());
     let session = full.connect("Office PC", "demo");
     full.answer(&session);
+    let _ = full.click("Browse");
     let png = full.png();
     write("docs/screenshots/launcher-full.png", &png);
     write("website/public/assets/launcher-full.png", &png);
@@ -1474,7 +1434,7 @@ impl Launcher {
         use iced_test::futures::futures::executor::block_on;
         use iced_test::runtime::user_interface::{Cache, UserInterface};
 
-        let size = window_size(self.app.layout).1;
+        let size = WINDOW_SIZE;
         let theme = self.app.tokens().theme();
         let base = theme.base();
         let mut renderer = block_on(<iced::Renderer as Headless>::new(style::ui_font(), 13.into(), None))

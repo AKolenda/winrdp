@@ -37,9 +37,9 @@ pub(super) fn computer<'a>(t: Tokens, form: &'a ComputerForm) -> Element<'a> {
     .extend(connection_options(t, form.options, Message::FormConnectionOption))
     .push(resolution_picker(t, form.options.resolution, Message::FormResolution))
     .push(check_row(t, "Favourite", form.favourite, Message::FormFavourite))
-    .spacing(12)
+    .spacing(7)
     .padding(Padding {
-        top: 14.0,
+        top: 10.0,
         right: 22.0,
         bottom: 18.0,
         left: 22.0,
@@ -77,7 +77,13 @@ pub(super) fn computer<'a>(t: Tokens, form: &'a ComputerForm) -> Element<'a> {
     ]
     .spacing(8)
     .align_y(Vertical::Center);
-    dialog_frame(t, 440.0, Some(form.title), body.into(), footer.into())
+    dialog_frame(
+        t,
+        440.0,
+        Some(form.title),
+        super::widgets::scroll(t, body).height(390).into(),
+        footer.into(),
+    )
 }
 pub(super) fn password<'a>(t: Tokens, form: &'a PasswordForm) -> Element<'a> {
     let mut body = column![label(form.account.as_str(), 13.0, t.ink)]

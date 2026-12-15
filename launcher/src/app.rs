@@ -22,7 +22,7 @@ use iced::{Size, Subscription, Task, event, window};
 
 use crate::backend::{Backend, Credentials};
 use crate::host;
-use crate::library::{Layout, Library, Preferences, Profile, parse_iso};
+use crate::library::{Library, Preferences, Profile, parse_iso};
 use crate::style::{self, Tokens};
 
 pub const COMPUTER_BOX: &str = "computer-box";
@@ -31,7 +31,7 @@ pub const PASSWORD: &str = "password";
 pub const FORM_NAME: &str = "form-name";
 pub const FORM_USERNAME: &str = "form-username";
 pub const HOST_USER: &str = "host-user";
-/// The scrolling content pane of the full window.
+/// The visible computer list.
 pub const MAIN_SCROLL: &str = "main-scroll";
 
 pub struct App {
@@ -39,21 +39,20 @@ pub struct App {
     pub library: Library,
     pub version: &'static str,
     pub user: String,
-    pub layout: Layout,
     pub page: Page,
     /// The Settings explanations unfolded right now.
     pub details: Vec<Details>,
-    // simple layout
+    // Quick connect
     pub computer_box: String,
     pub chosen: Option<String>,
-    pub combo_open: bool,
-    /// What the open dropdown is narrowed by: the typed text, or nothing when opened from its button.
-    combo_query: String,
+    /// Keep the same matches under the pointer when the first click fills in an address.
+    pub quick_query: String,
     pub options_open: bool,
     pub options: ConnectionOptions,
     /// The options set while the box names no saved computer, kept for the new one it will become.
     draft_options: ConnectionOptions,
-    // full layout
+    // Browse holds a provisional selection until Select is pressed.
+    pub pending: Option<String>,
     pub filter: String,
     pub sessions: Vec<Session>,
     /// Open dialogs, topmost last.
@@ -62,6 +61,7 @@ pub struct App {
     toast_seq: u64,
     credential_seq: u64,
     pub host: HostPanel,
+    command_held: bool,
     quitting: bool,
     pub window: Option<window::Id>,
 }
@@ -102,19 +102,17 @@ impl App {
             Ok(l) => (l, None),
             Err(e) => (Library::default(), Some(e)),
         };
-        let layout = library.preferences.layout;
         let mut app = Self {
             backend,
             library,
             version: env!("CARGO_PKG_VERSION"),
             user: std::env::var("USER").unwrap_or_default(),
-            layout,
-            page: Page::Computers,
+            page: Page::Quick,
             details: Vec::new(),
             computer_box: String::new(),
             chosen: None,
-            combo_open: false,
-            combo_query: String::new(),
+            quick_query: String::new(),
+            pending: None,
             options_open: false,
             options: ConnectionOptions::default(),
             draft_options: ConnectionOptions::default(),
@@ -125,6 +123,7 @@ impl App {
             toast_seq: 0,
             credential_seq: 0,
             host: HostPanel::default(),
+            command_held: false,
             quitting: false,
             window: None,
         };
@@ -208,45 +207,19 @@ impl App {
         self.resync();
         Ok(())
     }
-    /// Moves the launcher into the layout's window: the simple window is a small dialog, the
-    /// full one a workspace. Each layout gets a new window rather than a resize: on Wayland,
-    /// winit applies a requested size without reporting it, so iced keeps drawing the old size.
-    pub fn apply_layout(&mut self, layout: Layout) -> Task<Message> {
-        self.layout = layout;
-        self.combo_open = false;
-        // Settings stay open across the switch: a page in the full window, a dialog in the simple one.
-        let in_dialog = self.dialogs.iter().position(|d| matches!(d, Dialog::Settings));
-        match layout {
-            Layout::Full => {
-                if let Some(i) = in_dialog {
-                    self.dialogs.remove(i);
-                    self.page = Page::Settings;
-                }
-            }
-            Layout::Simple => {
-                if self.page == Page::Settings {
-                    self.page = Page::Computers;
-                    if in_dialog.is_none() {
-                        self.dialogs.push(Dialog::Settings);
-                    }
-                }
-            }
-        }
-        self.resync();
-        let Some(old) = self.window else { return Task::none() };
-        let (_, opened) = window::open(window_settings(layout));
-        // The old window closes once the new one is open; closing the last window exits the app.
-        opened
-            .map(|id| Message::WindowOpened(Some(id)))
-            .chain(window::close(old))
-    }
-    /// A new page of the full window starts at its top rather than where the last one was scrolled.
     fn show_page(&mut self, page: Page) -> Task<Message> {
-        if self.page == page {
-            return Task::none();
+        if self.page == Page::Quick {
+            self.filter.clear();
+            self.pending = self.chosen.clone();
+        } else if page != self.page {
+            self.pending = None;
         }
         self.page = page;
-        operation::snap_to(MAIN_SCROLL, operation::RelativeOffset::START)
+        let field = if page == Page::Quick { COMPUTER_BOX } else { FILTER };
+        Task::batch([
+            operation::snap_to(MAIN_SCROLL, operation::RelativeOffset::START),
+            operation::focus(Id::new(field)),
+        ])
     }
     fn refresh_host(&mut self) -> Task<Message> {
         if self.host.busy {
@@ -293,26 +266,6 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        // Anything the user does outside the Computer box closes its suggestions.
-        if !matches!(
-            message,
-            Message::BoxInput(_)
-                | Message::ComboToggle
-                | Message::Key(..)
-                | Message::Tick
-                | Message::WindowOpened(_)
-                | Message::ToastExpired(_)
-                | Message::Notify(_)
-                | Message::HostLoaded(_)
-                | Message::HostEnabled(_)
-                | Message::HostDisabled(_)
-                | Message::PasswordLoaded { .. }
-                | Message::PasswordPresence { .. }
-                | Message::PasswordStored { .. }
-                | Message::PasswordForgotten { .. }
-        ) {
-            self.combo_open = false;
-        }
         match message {
             Message::WindowOpened(id) => {
                 self.window = id;
@@ -327,37 +280,35 @@ impl App {
             }
             Message::Drag => self.window.map_or_else(Task::none, window::drag),
             Message::Minimize => self.window.map_or_else(Task::none, |id| window::minimize(id, true)),
-            Message::ToggleMaximize => match (self.window, self.layout) {
-                (Some(id), Layout::Full) => window::toggle_maximize(id),
-                _ => Task::none(),
-            },
-            Message::Resize(direction) => self
-                .window
-                .map_or_else(Task::none, |id| window::drag_resize(id, direction)),
             Message::CloseRequested => self.confirm_close(),
             Message::Key(key, modifiers) => self.key(key, modifiers),
-            Message::BoxInput(value) => {
-                self.combo_query = value.clone();
+            Message::CommandHeld(held) => {
+                self.command_held = held;
+                Task::none()
+            }
+            // X11 also delivers Ctrl+, as text to the focused field when opening Settings.
+            // Pasting has a separate event and cutting cannot add a comma.
+            Message::BoxInput(value) if self.settings_shortcut(&self.computer_box, &value) => Task::none(),
+            Message::FilterInput(value) if self.settings_shortcut(&self.filter, &value) => Task::none(),
+            Message::BoxInput(value) | Message::BoxPaste(value) => {
                 self.computer_box = value;
+                self.quick_query = self.computer_box.trim().to_lowercase();
                 self.sync_simple();
-                self.combo_open = true;
+                operation::snap_to(MAIN_SCROLL, operation::RelativeOffset::START)
+            }
+            Message::Choose(id) => {
+                if self.page == Page::Quick {
+                    self.choose(&id);
+                } else {
+                    self.pending = Some(id);
+                }
                 Task::none()
             }
-            Message::BoxSubmit => {
-                self.combo_open = false;
-                self.connect_chosen()
-            }
-            Message::ComboToggle => {
-                self.combo_open = !self.combo_open;
-                self.combo_query.clear();
-                operation::focus(Id::new(COMPUTER_BOX))
-            }
-            Message::ComboPick(id) | Message::Choose(id) => {
-                self.choose(&id);
-                Task::none()
-            }
-            Message::ComboDismiss => {
-                self.combo_open = false;
+            Message::ResetOptions => {
+                self.options = ConnectionOptions::default();
+                if self.chosen.is_none() {
+                    self.draft_options = self.options;
+                }
                 Task::none()
             }
             Message::OptionsToggle => {
@@ -385,26 +336,71 @@ impl App {
             Message::ConnectChosen => self.connect_chosen(),
             Message::NewFromBox => {
                 let value = self.computer_box.trim().to_owned();
-                self.edit_computer(None, false, if looks_like_address(&value) { &value } else { "" })
+                self.edit_computer(
+                    None,
+                    false,
+                    if crate::endpoint::parse(&value).is_ok() {
+                        &value
+                    } else {
+                        ""
+                    },
+                )
             }
             Message::EditChosen => match self.chosen.clone() {
                 Some(id) => self.edit_computer(Some(&id), false, ""),
                 None => Task::none(),
             },
             Message::ShowPage(page) => self.show_page(page),
-            Message::FilterInput(value) => {
+            Message::FilterInput(value) | Message::FilterPaste(value) => {
                 self.filter = value;
-                Task::none()
+                self.pending = None;
+                operation::snap_to(MAIN_SCROLL, operation::RelativeOffset::START)
             }
             Message::FilterSubmit => {
                 let value = self.filter.trim().to_owned();
-                if let Some(id) = self.profile_by_name(&value).map(|p| p.id.clone()) {
-                    return self.prompt_password(&id, None, false);
+                if self.page == Page::Open {
+                    return Task::none();
                 }
-                if looks_like_address(&value) {
+                if self.pending.is_some() {
+                    return self.update(Message::SelectComputer);
+                }
+                let rows = self.library_rows();
+                let exact = rows
+                    .iter()
+                    .find(|p| p.address.eq_ignore_ascii_case(&value) || p.name.eq_ignore_ascii_case(&value));
+                let prefix = if looks_like_address(&value) { None } else { rows.first() };
+                if let Some(p) = exact.or(prefix) {
+                    self.pending = Some(p.id.clone());
+                    return self.update(Message::SelectComputer);
+                }
+                if looks_like_address(&value) && self.page == Page::Computers {
                     self.edit_computer(None, true, &value)
                 } else {
                     Task::none()
+                }
+            }
+            Message::SelectComputer => {
+                if let Some(id) = self.pending.take() {
+                    self.choose(&id);
+                    self.quick_query.clear();
+                    return self.show_page(Page::Quick);
+                }
+                Task::none()
+            }
+            Message::ToggleFavourite(id) => {
+                let Some(mut p) = self.profile(&id).cloned() else {
+                    return Task::none();
+                };
+                p.favorite = !p.favorite;
+                match self.backend.save_profile(p) {
+                    Ok((library, _)) => {
+                        self.library = library;
+                        if self.page == Page::Favourites && self.pending.as_deref() == Some(&id) {
+                            self.pending = None;
+                        }
+                        Task::none()
+                    }
+                    Err(error) => self.notify(error),
                 }
             }
             Message::NewComputer => self.edit_computer(None, false, ""),
@@ -516,8 +512,13 @@ impl App {
                         if self.chosen.as_deref() == Some(id.as_str()) {
                             self.chosen = None;
                             self.computer_box.clear();
+                            self.quick_query.clear();
+                            self.options = self.draft_options;
                         }
                         self.library = library;
+                        if self.pending.as_deref() == Some(&id) {
+                            self.pending = None;
+                        }
                         self.resync();
                         credentials.map_or_else(Task::none, |key| self.forget_credentials(key, None))
                     }
@@ -529,16 +530,10 @@ impl App {
                 Task::none()
             }
             Message::OpenSettings => {
-                let shown = if self.layout == Layout::Full {
-                    self.show_page(Page::Settings)
-                } else {
-                    if !self.dialogs.iter().any(|d| matches!(d, Dialog::Settings)) {
-                        self.dialogs.push(Dialog::Settings);
-                    }
-                    Task::none()
-                };
-                self.combo_open = false;
-                Task::batch([shown, self.refresh_host()])
+                if !self.dialogs.iter().any(|d| matches!(d, Dialog::Settings)) {
+                    self.dialogs.push(Dialog::Settings);
+                }
+                self.refresh_host()
             }
             Message::ToggleDetails(details) => {
                 if let Some(i) = self.details.iter().position(|d| *d == details) {
@@ -548,10 +543,6 @@ impl App {
                 }
                 Task::none()
             }
-            Message::SetLayout(layout) => match self.save_preferences(|p| p.layout = layout) {
-                Ok(()) => self.apply_layout(layout),
-                Err(error) => self.notify(error),
-            },
             Message::SetDark(dark) => match self.save_preferences(|p| p.dark = dark) {
                 Ok(()) => Task::none(),
                 Err(error) => self.notify(error),
@@ -661,13 +652,22 @@ impl App {
             }
         }
     }
+    fn settings_shortcut(&self, previous: &str, value: &str) -> bool {
+        self.command_held && value.matches(',').count() > previous.matches(',').count()
+    }
+
     fn key(&mut self, key: Key, modifiers: keyboard::Modifiers) -> Task<Message> {
         match key.as_ref() {
             Key::Named(Named::Escape) => {
-                if self.combo_open {
-                    self.combo_open = false;
-                } else {
-                    self.dialogs.pop();
+                if self.dialogs.pop().is_none() {
+                    if self.page != Page::Quick {
+                        return self.show_page(Page::Quick);
+                    }
+                    if self.options_open {
+                        self.options_open = false;
+                    } else {
+                        self.quick_query.clear();
+                    }
                 }
                 Task::none()
             }
@@ -694,13 +694,13 @@ impl App {
                 iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick)
             },
             window::close_requests().map(|_| Message::CloseRequested),
-            event::listen_with(|event, status, _window| match event {
+            event::listen_with(|event, _status, _window| match event {
+                iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                    Some(Message::CommandHeld(modifiers.command()))
+                }
+                iced::Event::Window(window::Event::Unfocused) => Some(Message::CommandHeld(false)),
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                     Some(Message::Key(key, modifiers))
-                }
-                // A click on nothing in particular closes the Computer box's suggestions.
-                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) if status == event::Status::Ignored => {
-                    Some(Message::ComboDismiss)
                 }
                 _ => None,
             }),
@@ -708,22 +708,12 @@ impl App {
     }
 }
 
-/// (minimum, initial) window size for a layout.
-pub fn window_size(layout: Layout) -> (Size, Size) {
-    match layout {
-        Layout::Simple => (Size::new(460.0, 420.0), Size::new(480.0, 600.0)),
-        Layout::Full => (Size::new(780.0, 540.0), Size::new(1240.0, 820.0)),
-    }
-}
-
-/// The launcher window for a layout, opened at startup and again on every layout change.
-pub fn window_settings(layout: Layout) -> window::Settings {
-    let (min, size) = window_size(layout);
+pub const WINDOW_SIZE: Size = Size::new(500.0, 530.0);
+pub fn window_settings() -> window::Settings {
     window::Settings {
-        size,
-        min_size: Some(min),
+        size: WINDOW_SIZE,
         position: window::Position::Centered,
-        resizable: layout == Layout::Full,
+        resizable: false,
         decorations: !crate::view::undecorated(),
         exit_on_close_request: false,
         icon: window_icon(),

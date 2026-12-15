@@ -27,7 +27,6 @@ fn main() -> iced::Result {
         println!("Win RDP {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    let layout = backend::Store::layout_hint();
     iced::application(boot, App::update, view::view)
         .title(App::title)
         .theme(|app: &App| app.tokens().theme())
@@ -38,7 +37,7 @@ fn main() -> iced::Result {
             default_text_size: 13.into(),
             ..iced::Settings::default()
         })
-        .window(app::window_settings(layout))
+        .window(app::window_settings())
         .run()
 }
 
