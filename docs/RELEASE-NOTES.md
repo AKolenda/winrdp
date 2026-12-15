@@ -1,3 +1,22 @@
+# Win RDP 0.9.1
+
+- Drag any edge or corner to resize the launcher. Make it taller to see more PCs.
+- Recent computers now lists all saved PCs, most recently used first. Scroll with
+  the mouse wheel or drag the scrollbar to reach computers beyond the first five.
+- In smaller windows, scroll through connection options, Settings, or the form
+  for adding or editing a computer while the action buttons stay visible.
+
+**Using the official amd64 Debian package for 0.9.0?** Open **Settings → Software
+updates → Check for updates**. Close open desktops, choose **Install**, approve the
+system prompt, then restart Win RDP.
+
+To install or upgrade manually on a supported amd64 Debian or Ubuntu system,
+download the attached Debian package and run `sudo apt install ./winrdp-next_0.9.1_amd64.deb`
+in the download folder.
+
+Launcher resizing and scrolling were verified on Wayland. Live Windows sessions
+were not tested for this release.
+
 # Win RDP 0.9.0
 
 - Quick connect brings the computer field, recent computers and connection options
