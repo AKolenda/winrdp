@@ -7,7 +7,7 @@ mod simple;
 mod widgets;
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, container, opaque, row, stack};
+use iced::widget::{Space, button, column, container, mouse_area, opaque, row, stack};
 use iced::{Color, Fill, Padding};
 
 use crate::app::{App, Dialog, Message};
@@ -78,8 +78,49 @@ pub fn view(app: &App) -> Element<'_> {
                 .into(),
         );
     }
+    if undecorated() {
+        layers.push(resize_border());
+    }
     stack(layers).width(Fill).height(Fill).into()
 }
+
+/// Give the custom frame native resize drags without moving the controls inward.
+fn resize_border() -> Element<'static> {
+    use iced::Length::Fixed;
+    use iced::mouse::Interaction::{
+        ResizingDiagonallyDown, ResizingDiagonallyUp, ResizingHorizontally, ResizingVertically,
+    };
+    use iced::window::Direction::{East, North, NorthEast, NorthWest, South, SouthEast, SouthWest, West};
+
+    let edge = Fixed(5.0);
+    let corner = Fixed(12.0);
+    let handle = |direction, cursor, width, height| {
+        mouse_area(Space::new().width(width).height(height))
+            .interaction(cursor)
+            .on_press(Message::DragResize(direction))
+    };
+    column![
+        row![
+            handle(NorthWest, ResizingDiagonallyDown, corner, corner),
+            handle(North, ResizingVertically, Fill, edge),
+            handle(NorthEast, ResizingDiagonallyUp, corner, corner)
+        ],
+        row![
+            handle(West, ResizingHorizontally, edge, Fill),
+            Space::new().width(Fill),
+            handle(East, ResizingHorizontally, edge, Fill)
+        ]
+        .height(Fill),
+        row![
+            handle(SouthWest, ResizingDiagonallyUp, corner, corner),
+            handle(South, ResizingVertically, Fill, edge),
+            handle(SouthEast, ResizingDiagonallyDown, corner, corner)
+        ]
+        .align_y(Vertical::Bottom),
+    ]
+    .into()
+}
+
 /// Use the launcher caption alone unless WINRDP_SYSTEM_FRAME is set.
 pub fn undecorated() -> bool {
     std::env::var_os("WINRDP_SYSTEM_FRAME").is_none()

@@ -65,9 +65,6 @@ impl App {
             })
             .collect();
         items.sort_by(|a, b| by_recent(a, b));
-        if query.is_empty() {
-            items.truncate(5);
-        }
         items
     }
 

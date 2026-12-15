@@ -306,6 +306,9 @@ fn options(app: &App, t: Tokens) -> Element<'_> {
         ],
     ]
     .spacing(15)
-    .padding([14, 25]);
-    container(panel).height(Fill).into()
+    .padding(padding::vertical(14).left(25));
+    // Leave room between the scrollbar and the window's resize border.
+    container(scroll(t, panel).height(Fill))
+        .padding(padding::right(13))
+        .into()
 }

@@ -4,14 +4,14 @@
 use iced::alignment::Vertical;
 use iced::mouse::Interaction;
 use iced::widget::{Column, Space, button, column, container, mouse_area, radio, row, svg, toggler};
-use iced::{Fill, Length, Padding, padding};
+use iced::{Fill, Padding, padding};
 
 use crate::app::{App, Details, HOST_USER, Message, UpdateState};
 use crate::host;
 use crate::style::{self, ICONS, Tokens, icon};
 
 use super::Element;
-use super::widgets::{dialog_frame, field_label, footer_button, hrule, input, label, scroll, strong};
+use super::widgets::{field_label, footer_button, hrule, input, label, scrollable_dialog, strong};
 
 /// Where a row's words start, so text under a setting lines up with its title.
 const INDENT: f32 = 16.0 + 18.0 + 16.0;
@@ -444,11 +444,5 @@ pub(super) fn view(app: &App, t: Tokens) -> Element<'_> {
         Space::new().width(Fill),
         footer_button(t, "Close", false, Some(Message::CloseDialog))
     ];
-    dialog_frame(
-        t,
-        560.0,
-        Some("Settings"),
-        scroll(t, content).height(Length::Fixed(390.0)).into(),
-        footer.into(),
-    )
+    scrollable_dialog(t, 560.0, "Settings", content, footer.into())
 }

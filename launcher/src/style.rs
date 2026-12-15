@@ -393,7 +393,7 @@ pub fn fill(c: Color, r: f32) -> impl Fn(&Theme) -> container::Style {
 pub fn rule(t: Tokens) -> impl Fn(&Theme) -> container::Style {
     fill(t.line, 0.0)
 }
-/// A thin scroller in the line colour, darker while it is used; no rail.
+/// Keep the thumb visible against both themes, with stronger contrast on hover.
 pub fn scrollbar(t: Tokens) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
     move |_, s| {
         let active = matches!(s, scrollable::Status::Dragged { .. })
@@ -408,7 +408,7 @@ pub fn scrollbar(t: Tokens) -> impl Fn(&Theme, scrollable::Status) -> scrollable
             background: None,
             border: Border::default(),
             scroller: scrollable::Scroller {
-                background: (if active { t.field_line } else { t.line }).into(),
+                background: (if active { t.mute } else { t.field_line }).into(),
                 border: outline(Color::TRANSPARENT, 0.0, 3.0),
             },
         };

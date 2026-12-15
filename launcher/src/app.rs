@@ -313,6 +313,9 @@ impl App {
                 }
             }
             Message::Drag => self.window.map_or_else(Task::none, window::drag),
+            Message::DragResize(direction) => self
+                .window
+                .map_or_else(Task::none, |id| window::drag_resize(id, direction)),
             Message::Minimize => self.window.map_or_else(Task::none, |id| window::minimize(id, true)),
             Message::CloseRequested => self.confirm_close(),
             Message::Key(key, modifiers) => self.key(key, modifiers),
@@ -748,7 +751,8 @@ pub fn window_settings() -> window::Settings {
     window::Settings {
         size: WINDOW_SIZE,
         position: window::Position::Centered,
-        resizable: false,
+        resizable: true,
+        min_size: Some(Size::new(460.0, 420.0)),
         decorations: !crate::view::undecorated(),
         exit_on_close_request: false,
         icon: window_icon(),
