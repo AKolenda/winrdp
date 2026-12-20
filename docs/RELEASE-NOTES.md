@@ -1,3 +1,50 @@
+# Win RDP 0.10.0-rc.1
+
+**Release candidate for Zorin OS and Debian on amd64.** Download
+`winrdp-next_0.10.0-rc.1_amd64.deb` from the assets below. Close Win RDP and
+its session windows, then run these commands in the download folder.
+
+```sh
+sudo apt install ./winrdp-next_0.10.0-rc.1_amd64.deb
+winrdp-next --version
+```
+
+APT shows `0.10.0~rc.1`. The launcher reports `0.10.0-rc.1`. The stable
+updater skips this test build.
+
+## Try it on Wayland
+
+- Resize a session while typing. The client draws a preview right away
+  and applies the remote size as the server responds. Improvements include
+  input scheduling, graphics decoding, UDP startup and reconnect handling.
+- Select speakers, microphone and playback latency in **Settings → Session
+  audio**. Microphone sharing is opt-in for each computer. Compatible servers
+  can use multiple devices when allowed.
+- To connect from Windows, open **Share this PC** on Linux and turn on
+  **Share this desktop**. Choose **Save .rdp** and **Show sign-in**. On the
+  same trusted LAN or VPN, open the file with Windows Remote Desktop Connection.
+  The shortcut contains no password. Check the certificate fingerprint on
+  Linux before accepting it. Win RDP can close while GNOME serves the desktop.
+
+## Before testing incoming connections
+
+GNOME Remote Desktop must be installed. Desktop sharing needs an unlocked
+session and uses mirroring on Zorin 18. **Remote Login** is a separate,
+administrator-approved sign-in screen that works after a reboot. It can end
+an existing session. Save your work first. Enabling it can change the
+desktop-sharing port, so save both shortcuts again.
+
+Installation leaves sharing and firewall settings unchanged. It adds a
+system-wide startup rule to start GNOME Remote Desktop after GDM when both
+are scheduled. A connection just after boot may require a retry. Debian 12
+with GNOME Remote Desktop 43 offers sharing and playback only.
+
+The [performance measurements](https://github.com/AKolenda/winrdp/blob/v0.10.0-rc.1/docs/PERFORMANCE.md)
+and [validation notes](https://github.com/AKolenda/winrdp/blob/v0.10.0-rc.1/docs/RELEASE-VALIDATION.md)
+cover development builds of this engine. The exported shortcuts were
+exercised with FreeRDP. Microsoft's Windows client and physical microphones
+still need testing.
+
 # Win RDP 0.9.1
 
 - Drag any edge or corner to resize the launcher. Make it taller to see more PCs.

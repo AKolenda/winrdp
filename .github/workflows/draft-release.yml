@@ -127,4 +127,7 @@ jobs:
           awk -v heading="# Win RDP $version" '$0 == heading { keep = 1; next } keep && /^# / { exit } keep' \
             docs/RELEASE-NOTES.md > notes.md
           test -s notes.md
-          gh release create "$RELEASE_TAG" --verify-tag --draft --title "Win RDP $RELEASE_TAG" --notes-file notes.md dist/*
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+          gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease="$prerelease" \
+            --title "Win RDP $RELEASE_TAG" --notes-file notes.md dist/*

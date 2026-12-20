@@ -1,5 +1,24 @@
 # Release validation
 
+## 0.10.0-rc.1, 2026-12-20
+
+This candidate includes the Quick connect launcher and updater from 0.9.1.
+The session sources match the tested December 20 development build below.
+The engine remains pinned to `eb6b95e0`. Earlier timings refer to the builds
+named in the performance report.
+
+- The workspace checks passed with 123 launcher, 115 session and 20 packaging
+  tests. A separate keyring test, two X11 tests and a keyboard layout test
+  with Zorin 18.2's GNOME settings brought the total to 262. The screenshot
+  publishing task was excluded.
+- The release metadata, desktop entry, AppStream metadata, website and
+  dependency notices passed validation. The inventory covers 566 packages
+  and 1,050 license files.
+- The launcher tests cover Quick connect, both sharing shortcuts at the
+  default window size, the saved-password controls and independent microphone
+  permissions. The packaging tests use `dpkg` to check upgrade order from
+  0.9.1 through the candidate to 0.10.0.
+
 ## 0.8.4 development build, 2026-12-20
 
 This is a development build. The release version is unchanged. The

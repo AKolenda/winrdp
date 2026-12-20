@@ -21,7 +21,13 @@ use crate::util::{self, TempDir};
 
 /// The version the package is built as; check-release keeps it equal to the
 /// crates' versions and the AppStream release.
-pub const VERSION: &str = "0.9.1";
+pub const VERSION: &str = "0.10.0-rc.1";
+
+/// A Debian revision after a hyphen sorts *after* the final release.
+/// Use a tilde for the SemVer prerelease so apt can upgrade RC users.
+fn debian_version(version: &str) -> String {
+    version.replacen('-', "~", 1)
+}
 
 const MAINTAINER: &str = "Win RDP project <build@localhost>";
 
@@ -45,6 +51,7 @@ pub fn file_name(arch: &str) -> String {
 #[derive(Serialize)]
 struct Report<'a> {
     version: &'a str,
+    debian_version: &'a str,
     architecture: &'a str,
     depends: &'a str,
     sha256: &'a str,
@@ -93,8 +100,9 @@ pub fn package(root: &Path, launcher: &Path, session: &Path, out: &Path) -> Resu
         let digest = util::hex(&Md5::digest(&contents));
         writeln!(md5sums, "{digest}  {}", relative.display()).expect("writing to a String cannot fail");
     }
+    let version = debian_version(VERSION);
     let control = format!(
-        "Package: winrdp-next\nVersion: {VERSION}\nArchitecture: {arch}\nSection: net\nPriority: optional\n\
+        "Package: winrdp-next\nVersion: {version}\nArchitecture: {arch}\nSection: net\nPriority: optional\n\
          Maintainer: {MAINTAINER}\nInstalled-Size: {}\nDepends: {depends}\n\
          Recommends: libglib2.0-bin, openssl, xdg-user-dirs\n\
          Suggests: gnome-remote-desktop, gnome-control-center, gnome-keyring, iproute2\n\
@@ -118,6 +126,7 @@ pub fn package(root: &Path, launcher: &Path, session: &Path, out: &Path) -> Resu
     let sha256 = util::sha256_hex(&fs::read(&destination)?);
     let report = Report {
         version: VERSION,
+        debian_version: &version,
         architecture: arch,
         depends: &depends,
         sha256: &sha256,
@@ -201,8 +210,9 @@ fn depends(temp: &Path, stage: &Stage, binaries: &[PathBuf], arch: &str) -> Resu
              Package: winrdp-next\nArchitecture: any\nDescription: Win RDP desktop client\n"
         ),
     )?;
+    let version = debian_version(VERSION);
     let control = format!(
-        "Package: winrdp-next\nVersion: {VERSION}\nArchitecture: {arch}\nMaintainer: {MAINTAINER}\n\
+        "Package: winrdp-next\nVersion: {version}\nArchitecture: {arch}\nMaintainer: {MAINTAINER}\n\
          Description: Win RDP desktop client\n"
     );
     stage.write("DEBIAN/control", control.as_bytes(), 0o644)?;
@@ -489,6 +499,22 @@ fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apt_can_upgrade_to_a_candidate_and_then_to_the_final_release() {
+        assert_eq!(debian_version("0.10.0"), "0.10.0");
+        let rc = debian_version("0.10.0-rc.1");
+        assert_eq!(rc, "0.10.0~rc.1");
+        for (before, after) in [("0.9.1", rc.as_str()), (rc.as_str(), "0.10.0")] {
+            assert!(
+                Command::new("dpkg")
+                    .args(["--compare-versions", before, "lt", after])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
 
     #[test]
     fn binary_versions_must_match_exactly() {
