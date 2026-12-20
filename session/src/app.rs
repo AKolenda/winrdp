@@ -2,31 +2,68 @@
 
 use core::num::{NonZeroU16, NonZeroU32};
 use core::sync::atomic::{AtomicBool, Ordering};
-use core::time::Duration;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ironrdp::client::framebuffer::SharedFramebuffer;
+use ironrdp::client::output_channel::OutputEventReceiver;
 use ironrdp::client::rdp::{AutoReconnectDecision, RdpInputEvent, RdpInputSender, RdpOutputEvent};
 use ironrdp_daemon::daemon::{Daemon, ResizeError};
 use smallvec::SmallVec;
+use tokio::sync::Notify;
 use tracing::{debug, error, info, trace, warn};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, PhysicalSize};
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{self, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorIcon, CustomCursor, Window, WindowAttributes};
+use winit::raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+use winit::window::{Cursor, Window, WindowAttributes};
 
 use crate::damage::{self, Damage, Layout, Rect};
 use crate::input::{InputQueue, InputTarget};
+use crate::resize::{Resize, Target};
 use crate::status::{
-    Failure, connect_failure, transport_label, write_closed_status, write_failure_status, write_status_file,
+    Failure, connect_failure, session_failure, transport_label, write_closed_status, write_disconnect_status,
+    write_failure_status, write_reconnecting_status, write_status_file,
 };
 
-pub use crate::status::{STARTUP_FAILURE_EXIT, report_startup_failure};
+pub use crate::status::{STARTUP_FAILURE_EXIT, report_display_failure, report_runtime_failure, report_startup_failure};
 
-type WindowSurface = (Arc<Window>, softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>);
+type Surface = softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>;
+type WindowSurface = (Arc<Window>, Surface);
+
+const CONNECTION_LIMIT: Duration = Duration::from_secs(30);
+/// Keep the spare pair only while resize events keep arriving.
+const DRAG_BUFFER_IDLE: Duration = Duration::from_millis(150);
+
+/// The session window also owns any certificate decision during connection.
+pub enum SessionEvent {
+    Output(RdpOutputEvent, Arc<Notify>),
+    Certificate(crate::certificate::Request),
+    CertificateExpired,
+    LauncherClosed,
+    EngineStopped,
+}
+
+/// Allow at most one output event to wait in winit's unbounded queue.
+/// Leave the rest in IronRDP's bounded control queue and replaceable
+/// display slots while the window is busy. Acknowledge on dequeue so
+/// the next event can arrive while this one is being handled.
+pub async fn forward_output(mut receiver: OutputEventReceiver, mut post: impl FnMut(SessionEvent) -> bool) -> bool {
+    let dequeued = Arc::new(Notify::new());
+    while let Some(event) = receiver.recv().await {
+        let terminal = matches!(
+            event,
+            RdpOutputEvent::Terminated(_) | RdpOutputEvent::ConnectionFailure(_)
+        );
+        if !post(SessionEvent::Output(event, dequeued.clone())) || terminal {
+            return true;
+        }
+        dequeued.notified().await;
+    }
+    false
+}
 
 /// Events delivered from the viewer-hosted RPC server to the window.
 pub enum ViewerEvent {
@@ -34,9 +71,13 @@ pub enum ViewerEvent {
     Shutdown,
 }
 
+type StartSession = Box<dyn FnOnce(u16, u16, u32)>;
+
 /// A viewer application driven by the RDP client's native output events.
 pub struct App {
     inner: RpcApp,
+    auto_size: bool,
+    start: Option<StartSession>,
 }
 
 /// A viewer application driven by a viewer-hosted RPC daemon.
@@ -45,7 +86,16 @@ pub struct RpcApp {
     frame_wakeup: Option<Arc<AtomicBool>>,
     context: softbuffer::Context<OwnedDisplayHandle>,
     initial_window_size: PhysicalSize<u32>,
+    initial_scale: u32,
+    scale_override: Option<u32>,
     window: Option<WindowSurface>,
+    spare: Option<(Surface, Instant)>,
+    occluded: bool,
+    frames: FrameSchedule,
+    cursor: crate::cursor::SessionCursor,
+    /// The most recent physical size from winit. Querying the server on
+    /// every pointer movement or present can cost an X11 round trip.
+    window_size: PhysicalSize<u32>,
     /// The remote desktop: written by the RDP session, or by [`Self::update_frame`] for
     /// full frames, and presented from here.
     frame: SharedFramebuffer,
@@ -61,12 +111,19 @@ pub struct RpcApp {
     /// Whether the last present dimmed the desktop for the close dialog.
     dialog_visible: bool,
     input: InputQueue,
-    last_size: Option<PhysicalSize<u32>>,
-    resize_timeout: Option<Instant>,
+    #[cfg(all(target_os = "linux", feature = "x11"))]
+    locks: crate::locks::LockKeys,
+    resize: Resize,
+    link: Link,
+    /// Bounds lookup, negotiation, TLS and sign-in together. The certificate
+    /// dialog has its own deadline while it waits for a local decision.
+    connecting_until: Option<Instant>,
     /// Keyboard modifiers as last reported by winit, for the local shortcuts.
     modifiers: winit::keyboard::ModifiersState,
     /// The mstsc-style connection bar shown in full screen.
     bar: crate::bar::ConnectionBar,
+    /// The local certificate exception prompt, while it is up.
+    certificate: Option<crate::certificate::Dialog>,
     /// The "disconnect?" dialog, while it is up.
     close_dialog: Option<crate::modal::CloseDialog>,
     /// Last pointer position, for the dialog's click hit-testing.
@@ -79,13 +136,72 @@ pub struct RpcApp {
     exit_code: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Link {
+    Active,
+    // Negotiation can report a new transport before the desktop is ready.
+    Reconnecting { transport: Option<(bool, Option<u16>)> },
+    Closing { deadline: Instant },
+}
+
+impl Link {
+    fn close_deadline(self) -> Option<Instant> {
+        match self {
+            Self::Closing { deadline } => Some(deadline),
+            Self::Active | Self::Reconnecting { .. } => None,
+        }
+    }
+
+    fn reconnecting(self) -> bool {
+        matches!(self, Self::Reconnecting { .. })
+    }
+}
+
 /// How much of the window a draw presents.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Present {
     /// What changed: a new frame area, and the overlays painted over it.
     Changes,
     /// The whole window: a redraw request from the window system or for a changed overlay.
     Everything,
+}
+
+/// Let the window system deliver input and redraw requests before taking
+/// accumulated damage. X11 reports an exposed window as a redraw too, so a
+/// desktop update alone must never turn that into a partial present.
+struct FrameSchedule {
+    wayland: bool,
+    pending: bool,
+    buffer_size: Option<PhysicalSize<u32>>,
+}
+
+impl FrameSchedule {
+    /// A Wayland frame callback allows another commit, but does not
+    /// guarantee that the compositor has released either old buffer.
+    /// Waiting for release in buffer_mut also blocks input and configure
+    /// events. Switch pools when the next draw needs a new size.
+    fn replace_buffers(&mut self, size: PhysicalSize<u32>) -> bool {
+        self.wayland && self.buffer_size.replace(size).is_some_and(|previous| previous != size)
+    }
+
+    /// Only Wayland needs a redraw request to wait for its frame callback.
+    fn updated(&mut self) -> bool {
+        let was_pending = core::mem::replace(&mut self.pending, true);
+        self.wayland && !was_pending
+    }
+
+    fn redraw(&mut self) -> Present {
+        let frame = core::mem::take(&mut self.pending);
+        if self.wayland && frame {
+            Present::Changes
+        } else {
+            Present::Everything
+        }
+    }
+
+    fn draw_before_wait(&mut self) -> bool {
+        !self.wayland && core::mem::take(&mut self.pending)
+    }
 }
 
 /// What the close dialog made of a window event.
@@ -116,14 +232,15 @@ fn close_kind(has_desktop: bool) -> CloseKind {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "clamped to the RDP display scale range")]
+fn scale_percent(scale: f64) -> u32 {
+    (scale * 100.0).round().clamp(100.0, 500.0) as u32
+}
+
 /// Where a pointer position in the window lands on the remote desktop.
 ///
-/// [`RpcApp::present_frame`] blits the remote frame 1:1 from the top-left and pads the rest
-/// of the window black, so the pointer maps the same way. Scaling the position
-/// by the window size instead puts clicks in the wrong place for as long as the
-/// window and the desktop disagree, which is every pending resize and the whole
-/// session on a host that refuses to resize. `None` means the pointer is over
-/// the padding rather than over the desktop.
+/// A 1:1 presentation uses the original coordinates. Scaled presentations
+/// transform input through the fitted area.
 fn remote_pointer(position: (f64, f64), desktop: (u16, u16)) -> Option<(u16, u16)> {
     let (x, y) = position;
     if x < 0.0 || y < 0.0 || x >= f64::from(desktop.0) || y >= f64::from(desktop.1) {
@@ -137,14 +254,28 @@ fn desktop_pointer(
     position: (f64, f64),
     window: PhysicalSize<u32>,
     desktop: (u16, u16),
-    keep_resolution: bool,
+    scaled: bool,
 ) -> Option<(u16, u16)> {
-    if keep_resolution {
+    if scaled {
         damage::Fit::new(window, desktop)
             .map_or_else(|| remote_pointer(position, desktop), |fit| fit.to_desktop(position))
     } else {
         remote_pointer(position, desktop)
     }
+}
+
+fn drag_pointer(
+    position: (f64, f64),
+    window: PhysicalSize<u32>,
+    desktop: (u16, u16),
+    scaled: bool,
+) -> Option<(u16, u16)> {
+    if scaled && let Some(fit) = damage::Fit::new(window, desktop) {
+        return Some(fit.drag_position(position));
+    }
+    let right = f64::from(desktop.0.checked_sub(1)?);
+    let bottom = f64::from(desktop.1.checked_sub(1)?);
+    remote_pointer((position.0.clamp(0.0, right), position.1.clamp(0.0, bottom)), desktop)
 }
 
 fn overlay_damage(
@@ -190,7 +321,7 @@ fn with_app_identity(attributes: WindowAttributes) -> WindowAttributes {
 /// The launcher's icon, for X11 window managers and taskbars that take the icon
 /// from the window rather than from the desktop file.
 fn app_icon() -> Option<winit::window::Icon> {
-    static PNG: &[u8] = include_bytes!("../../packaging/icons/256.png");
+    static PNG: &[u8] = include_bytes!("../../packaging/icons/64.png");
     let mut decoder = png::Decoder::new(std::io::Cursor::new(PNG));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
@@ -227,12 +358,14 @@ impl App {
     /// `frame` is the framebuffer the RDP client was given with
     /// `RdpClient::with_shared_framebuffer`.
     pub fn new(
-        event_loop: &EventLoop<RdpOutputEvent>,
+        event_loop: &EventLoop<SessionEvent>,
         input_event_sender: &RdpInputSender,
         frame: SharedFramebuffer,
         initial_window_size: PhysicalSize<u32>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
+            auto_size: false,
+            start: None,
             inner: RpcApp::new_inner(
                 event_loop,
                 InputTarget::Direct(input_event_sender.clone()),
@@ -241,6 +374,19 @@ impl App {
                 initial_window_size,
             )?,
         })
+    }
+
+    /// Start the direct session once winit knows the monitor and the window's
+    /// scale. A later resume must never create a second RDP connection.
+    pub fn start_on_display(
+        &mut self,
+        auto_size: bool,
+        scale_override: Option<u32>,
+        start: impl FnOnce(u16, u16, u32) + 'static,
+    ) {
+        self.auto_size = auto_size;
+        self.inner.scale_override = scale_override;
+        self.start = Some(Box::new(start));
     }
 }
 
@@ -270,12 +416,24 @@ impl RpcApp {
         let context = softbuffer::Context::new(event_loop.owned_display_handle())
             .map_err(|e| anyhow::anyhow!("unable to initialize softbuffer context: {e}"))?;
 
+        let wayland = matches!(event_loop.display_handle()?.as_raw(), RawDisplayHandle::Wayland(_));
         Ok(Self {
+            cursor: crate::cursor::SessionCursor::new(matches!(&input_target, InputTarget::Direct(_))),
             input_target,
             frame_wakeup,
             context,
             initial_window_size,
+            initial_scale: 100,
+            scale_override: None,
             window: None,
+            spare: None,
+            occluded: false,
+            frames: FrameSchedule {
+                wayland,
+                pending: false,
+                buffer_size: None,
+            },
+            window_size: initial_window_size,
             frame,
             desktop_size: (0, 0),
             history: damage::History::default(),
@@ -283,10 +441,14 @@ impl RpcApp {
             overlays: Damage::new(),
             dialog_visible: false,
             input: InputQueue::default(),
-            last_size: None,
-            resize_timeout: None,
+            #[cfg(all(target_os = "linux", feature = "x11"))]
+            locks: crate::locks::LockKeys::default(),
+            resize: Resize::new(initial_window_size, 100, wayland),
+            link: Link::Active,
+            connecting_until: None,
             modifiers: winit::keyboard::ModifiersState::empty(),
             bar: crate::bar::ConnectionBar::new(std::env::var("WINRDP_TITLE").unwrap_or_else(|_| "Win RDP".to_owned())),
+            certificate: None,
             close_dialog: None,
             pointer: (0.0, 0.0),
             keep_resolution: std::env::var("WINRDP_KEEP_RESOLUTION").is_ok_and(|v| v == "1"),
@@ -294,70 +456,99 @@ impl RpcApp {
         })
     }
 
-    fn send_resize_event(&mut self) {
-        let Some(size) = self.last_size else {
-            return;
-        };
-        let Some((window, _)) = self.window.as_mut() else {
-            return;
-        };
-        #[expect(clippy::as_conversions, reason = "casting f64 to u32")]
-        let scale_factor = (window.scale_factor() * 100.0) as u32;
-
-        let width = u16::try_from(size.width).expect("reasonable width");
-        let height = u16::try_from(size.height).expect("reasonable height");
-
-        match &self.input_target {
-            InputTarget::Direct(input_event_sender) => {
-                match input_event_sender.try_send(RdpInputEvent::Resize {
-                    width,
-                    height,
-                    scale_factor,
-                    // TODO: it should be possible to get the physical size here, however winit doesn't make it straightforward.
-                    // FreeRDP does it based on DPI reading grabbed via [`SDL_GetDisplayDPI`](https://wiki.libsdl.org/SDL2/SDL_GetDisplayDPI):
-                    // https://github.com/FreeRDP/FreeRDP/blob/ba8cf8cf2158018fb7abbedb51ab245f369be813/client/SDL/sdl_monitor.cpp#L250-L262
-                    // See also: https://github.com/rust-windowing/winit/issues/826
-                    physical_size: None,
-                }) {
-                    Ok(()) => self.last_size = None,
-                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                        self.resize_timeout = Some(Instant::now() + Duration::from_millis(10));
-                    }
-                    Err(_) => {
-                        self.last_size = None;
-                        warn!("Unable to enqueue resize event because the RDP session is closed");
-                    }
-                }
-            }
-            InputTarget::Rpc(daemon) => match daemon.try_resize(width, height, scale_factor) {
-                Ok(()) => self.last_size = None,
-                Err(ResizeError::Full) => self.resize_timeout = Some(Instant::now() + Duration::from_millis(10)),
-                Err(error) => {
-                    self.last_size = None;
-                    warn!(?error, "Unable to resize the RPC-backed RDP session");
-                }
-            },
+    fn synchronize_keys(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "x11"))]
+        if self.link == Link::Active
+            && let Some((window, _)) = &self.window
+            && window.has_focus()
+            && let Some(operation) = self.locks.synchronization(window)
+        {
+            self.input.send(&self.input_target, [operation]);
         }
     }
 
-    fn update_rpc_frame(&mut self, event_loop: &ActiveEventLoop) {
+    fn send_resize_event(&mut self, now: Instant) {
+        if self.hidden() {
+            self.resize.cancel();
+            return;
+        }
+        let Some((window, _)) = &self.window else {
+            return;
+        };
+        let Some(target) = self.resize.ready(now, || window.inner_size()) else {
+            return;
+        };
+        // IronRDP further fits the dimensions to the Display Control limits.
+        let width = u16::try_from(target.size.width).unwrap_or(u16::MAX);
+        let height = u16::try_from(target.size.height).unwrap_or(u16::MAX);
+        let scale_factor = target.scale;
+        let full = match &self.input_target {
+            InputTarget::Direct(sender) => match sender.try_send(RdpInputEvent::Resize {
+                width,
+                height,
+                scale_factor,
+                physical_size: None,
+            }) {
+                Ok(()) => false,
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => true,
+                Err(_) => {
+                    warn!("Unable to resize because the RDP session is closed");
+                    self.resize.cancel();
+                    return;
+                }
+            },
+            InputTarget::Rpc(daemon) => match daemon.try_resize(width, height, scale_factor) {
+                Ok(()) => false,
+                Err(ResizeError::Full) => true,
+                Err(error) => {
+                    warn!(?error, "Unable to resize the RPC-backed RDP session");
+                    self.resize.cancel();
+                    return;
+                }
+            },
+        };
+        if full {
+            self.resize.retry(now);
+        } else {
+            self.resize.sent();
+        }
+    }
+
+    fn update_rpc_frame(&mut self) {
         let InputTarget::Rpc(daemon) = &self.input_target else {
             return;
         };
-        let Some(frame) = daemon.current_frame() else {
+        let Some((frame, origin)) = daemon.current_frame_with_origin() else {
             return;
         };
         let (Some(width), Some(height)) = (NonZeroU16::new(frame.width), NonZeroU16::new(frame.height)) else {
             return;
         };
         trace!(?width, ?height, "Received RPC-backed image");
-        self.update_frame(event_loop, frame.pixels, width, height);
+        if !self.keep_resolution
+            && self.link == Link::Active
+            && let Some((window, _)) = &self.window
+        {
+            let target = Target {
+                size: self.window_size,
+                scale: self
+                    .scale_override
+                    .unwrap_or_else(|| scale_percent(window.scale_factor())),
+            };
+            self.resize.rpc_desktop(
+                origin,
+                PhysicalSize::new(u32::from(frame.width), u32::from(frame.height)),
+                target,
+                Instant::now(),
+            );
+        }
+        self.update_frame(frame.pixels, width, height);
     }
 
     /// Shows a full frame, as the RPC daemon and `RdpOutputEvent::Image` deliver them.
-    fn update_frame(&mut self, event_loop: &ActiveEventLoop, buffer: Vec<u32>, width: NonZeroU16, height: NonZeroU16) {
+    fn update_frame(&mut self, buffer: Vec<u32>, width: NonZeroU16, height: NonZeroU16) {
         self.frame.lock().replace(buffer, width, height);
-        self.draw(event_loop, Present::Changes);
+        self.frame_available();
     }
 
     /// Whether a remote desktop has been received yet.
@@ -365,7 +556,49 @@ impl RpcApp {
         self.desktop_size != (0, 0)
     }
 
+    fn hidden(&self) -> bool {
+        self.occluded || self.window_size.width == 0 || self.window_size.height == 0
+    }
+
+    fn update_visibility(&mut self, hidden: bool) {
+        if let InputTarget::Direct(sender) = &self.input_target {
+            sender.set_output_suppressed(hidden);
+        }
+        self.frames.pending = false;
+        if hidden {
+            self.resize.cancel();
+            return;
+        }
+        // A hidden surface can lose its backbuffers. Present the whole current
+        // frame immediately, including changes accumulated while hidden.
+        self.history = damage::History::default();
+        if let Some((window, _)) = &self.window {
+            if !self.keep_resolution && self.link == Link::Active {
+                let scale = self
+                    .scale_override
+                    .unwrap_or_else(|| scale_percent(window.scale_factor()));
+                self.resize.request(self.window_size, scale, Instant::now());
+            }
+            window.request_redraw();
+        }
+    }
+
+    fn frame_available(&mut self) {
+        if self.hidden() {
+            return;
+        }
+        let Some((window, _)) = &self.window else {
+            return;
+        };
+        if self.frames.updated() {
+            window.request_redraw();
+        }
+    }
+
     fn draw(&mut self, event_loop: &ActiveEventLoop, present: Present) {
+        if self.hidden() {
+            return;
+        }
         if let Err(error) = self.present_frame(present) {
             error!(%error, "Failed to present the remote desktop");
             write_failure_status(&Failure {
@@ -381,26 +614,40 @@ impl RpcApp {
     /// Paints the remote desktop, the connection bar and the close dialog into the window.
     ///
     /// Only what changed is copied and presented, as far as the buffer softbuffer hands out
-    /// allows (see [`damage::History`]). The frame is drawn 1:1 from the top-left corner
-    /// into the window's current size, not the desktop's: while a resize is pending the two
-    /// differ, and the uncovered area stays black until the server sends the new-size frame.
+    /// allows (see [`damage::History`]). During a resize the old frame is fitted to the
+    /// new window until the remote pixels arrive or the preview expires.
     fn present_frame(&mut self, present: Present) -> Result<(), softbuffer::SoftBufferError> {
         let Some((window, surface)) = self.window.as_mut() else {
             return Ok(());
         };
         let started = Instant::now();
-        let size = window.inner_size();
+        let size = self.window_size;
         let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return Ok(());
         };
 
         // These calls can wait for the compositor or an X11 shared-memory transfer.
         // Acquire the backbuffer before locking the frame so RDP updates can continue.
+        if self.frames.replace_buffers(size) {
+            // Keep the same native window and Wayland surface. Alternate
+            // softbuffer pools during a drag to amortize shared memory setup.
+            let next = match self.spare.take() {
+                Some((spare, _)) => spare,
+                None => softbuffer::Surface::new(&self.context, Arc::clone(window))?,
+            };
+            self.spare = Some((std::mem::replace(surface, next), started + DRAG_BUFFER_IDLE));
+            self.history = damage::History::default();
+        }
         surface.resize(width, height)?;
         let mut buffer = surface.buffer_mut()?;
+        if let Some(dialog) = &mut self.certificate {
+            dialog.paint(&mut buffer, size);
+            window.pre_present_notify();
+            return buffer.present();
+        }
 
         let fullscreen = window.fullscreen().is_some();
-        let bar_shown = fullscreen && self.bar.is_shown();
+        let bar_shown = fullscreen && (self.link.reconnecting() || self.bar.is_shown());
         let mut overlays = Damage::new();
         if bar_shown {
             let (left, top, width, height) = self.bar.rect(size);
@@ -423,26 +670,26 @@ impl RpcApp {
         let mut frame = self.frame.lock();
         self.desktop_size = (frame.width(), frame.height());
         if self.desktop_size == (0, 0) {
-            // Nothing received yet.
-            return Ok(());
+            // Clear the local certificate prompt while login completes. An
+            // initial present also lets Wayland map the window immediately.
+            drop(frame);
+            buffer.fill(0x001c2532);
+            window.pre_present_notify();
+            return buffer.present();
         }
-        // A frame update with nothing left to paint: an earlier draw already took it.
-        let dirty = frame.take_dirty().map(|dirty| Rect::from(&dirty));
-        if present == Present::Changes && dirty.is_none() {
-            return Ok(());
-        }
+        let dirty: Damage = frame.take_dirty_regions().map(|dirty| Rect::from(&dirty)).collect();
 
-        // A kept resolution in a window of another size is drawn scaled to fit.
-        let fit = if self.keep_resolution {
-            damage::Fit::new(size, self.desktop_size)
-        } else {
-            None
-        };
+        // Keep the whole desktop visible when a server ignores or adjusts a
+        // resize, or changes its resolution independently. Once the window
+        // settles, switch from the drag preview to filtered scaling.
+        self.resize.presented(size, self.desktop_size);
+        let fit = damage::Fit::new(size, self.desktop_size);
         // An overlay is repainted whole over the frame, and where one was painted last
         // time the frame has to show again.
         let mut changed: Damage = dirty
-            .and_then(|rect| fit.map_or(rect, |fit| fit.to_window(rect)).clip(size))
-            .into_iter()
+            .iter()
+            .copied()
+            .filter_map(|rect| fit.map_or(rect, |fit| fit.to_window(rect)).clip(size))
             .collect();
         changed.extend(overlay_damage(
             size,
@@ -459,13 +706,23 @@ impl RpcApp {
         let plan = self
             .history
             .plan(buffer.age(), layout, &changed, present == Present::Everything);
+        // Wayland can coalesce a frame callback with a resize, a local
+        // overlay change or the transition from preview to filtered pixels.
+        // Only skip a duplicate frame once those changes are accounted for.
+        if dirty.is_empty() && plan.present.is_empty() {
+            return Ok(());
+        }
         let frame_size = (usize::from(self.desktop_size.0), usize::from(self.desktop_size.1));
         if let Some(fit) = fit {
             let cache = self.scaled_frame.get_or_insert_with(damage::FrameCache::default);
-            cache.update(frame.pixels(), self.desktop_size, dirty);
+            cache.update(frame.pixels(), self.desktop_size, &dirty);
             drop(frame);
             for rect in &plan.copy {
-                damage::blit_scaled(&mut buffer, size.width as usize, cache.pixels(), fit, *rect);
+                if !self.resize.preview() {
+                    cache.blit_scaled(&mut buffer, size.width as usize, fit, *rect);
+                } else {
+                    damage::blit_preview(&mut buffer, size.width as usize, cache.pixels(), fit, *rect);
+                }
             }
         } else {
             for rect in &plan.copy {
@@ -489,6 +746,7 @@ impl RpcApp {
         }
         let rects: SmallVec<[softbuffer::Rect; 4]> =
             plan.present.iter().filter_map(|rect| rect.to_softbuffer()).collect();
+        window.pre_present_notify();
         buffer.present_with_damage(&rects)?;
         self.history.record(layout, plan.present);
         self.overlays = overlays;
@@ -509,16 +767,21 @@ impl RpcApp {
             window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
         }
         self.bar.reset();
+        self.cursor.use_local(window, false);
         window.request_redraw();
     }
 
     /// The window's close button and the bar's X land here: ask first, unless
     /// there is no desktop on screen yet to ask over.
     fn request_close(&mut self, event_loop: &ActiveEventLoop) {
+        if self.link.close_deadline().is_some() {
+            self.finish_close(event_loop);
+            return;
+        }
         if self.close_dialog.is_some() {
             return;
         }
-        if !self.has_desktop() {
+        if self.link.reconnecting() || !self.has_desktop() {
             self.confirm_close(event_loop);
             return;
         }
@@ -528,12 +791,13 @@ impl RpcApp {
             self.confirm_close(event_loop);
             return;
         };
-        if !crate::modal::CloseDialog::fits(window.inner_size()) {
+        if !crate::modal::CloseDialog::fits(self.window_size) {
             self.confirm_close(event_loop);
             return;
         }
         let computer = std::env::var("WINRDP_TITLE").unwrap_or_else(|_| "this computer".to_owned());
         self.input.release_all(&self.input_target);
+        self.cursor.use_local(window, true);
         self.close_dialog = Some(crate::modal::CloseDialog::new(computer));
         window.request_redraw();
     }
@@ -551,7 +815,7 @@ impl RpcApp {
         let Some((window, _)) = self.window.as_ref() else {
             return DialogOutcome::NotShown;
         };
-        let size = window.inner_size();
+        let size = self.window_size;
         match event {
             WindowEvent::Resized(_)
             | WindowEvent::RedrawRequested
@@ -589,8 +853,15 @@ impl RpcApp {
 
     /// Close the session the way the window's close button does.
     fn confirm_close(&mut self, event_loop: &ActiveEventLoop) {
+        let kind = close_kind(self.has_desktop() && !self.link.reconnecting());
+        // The peer may have stopped reading or lost the disconnect reply.
+        // Never let a graceful close keep a dead session window open indefinitely.
+        self.link = Link::Closing {
+            deadline: Instant::now() + Duration::from_secs(2),
+        };
+        self.resize.cancel();
         match &self.input_target {
-            InputTarget::Direct(input_event_sender) => match close_kind(self.has_desktop()) {
+            InputTarget::Direct(input_event_sender) => match kind {
                 CloseKind::Cancel => input_event_sender.request_close(),
                 CloseKind::Graceful => input_event_sender.request_graceful_close(),
             },
@@ -601,31 +872,110 @@ impl RpcApp {
             }
         }
     }
-    fn on_about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let now = Instant::now();
+
+    fn finish_close(&mut self, event_loop: &ActiveEventLoop) {
+        if let InputTarget::Direct(sender) = &self.input_target {
+            sender.request_close();
+        }
+        write_closed_status();
+        event_loop.exit();
+    }
+
+    fn stop_with_error(&mut self, event_loop: &ActiveEventLoop, reason: &'static str, message: &str) {
+        if event_loop.exiting() {
+            return;
+        }
+        if self.link.close_deadline().is_some() {
+            self.finish_close(event_loop);
+            return;
+        }
+        if let InputTarget::Direct(sender) = &self.input_target {
+            sender.request_close();
+        }
+        error!("{message}");
+        write_failure_status(&Failure {
+            reason,
+            message: message.to_owned(),
+            detail: String::new(),
+        });
+        self.exit_code = proc_exit::sysexits::PROTOCOL_ERR.as_raw();
+        event_loop.exit();
+    }
+
+    /// A large preview or compositor wait can take a frame or more. Send
+    /// anything already due before entering that work, and check again after.
+    fn flush_due(&mut self, now: Instant) {
         if self.input.deadline().is_some_and(|deadline| deadline <= now) {
             self.input.flush(&self.input_target);
         }
-        if self.resize_timeout.is_some_and(|timeout| timeout <= now) {
-            self.resize_timeout = None;
-            self.send_resize_event();
+        self.send_resize_event(now);
+    }
+
+    fn on_about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        if let Some(deadline) = self.link.close_deadline() {
+            if now >= deadline {
+                info!("Closing the session locally after the disconnect deadline");
+                self.finish_close(event_loop);
+            } else {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            }
+            return;
+        }
+        if self.connecting_until.is_some_and(|deadline| now >= deadline) {
+            self.stop_with_error(
+                event_loop,
+                "timeout",
+                "The remote desktop did not finish connecting within 30 seconds. Try connecting again.",
+            );
+            return;
+        }
+        self.flush_due(now);
+        let now = if self.frames.draw_before_wait() {
+            self.draw(event_loop, Present::Changes);
+            let after = Instant::now();
+            self.flush_due(after);
+            after
+        } else {
+            now
+        };
+        if self.resize.expire(now)
+            && self.scaled_frame.is_some()
+            && let Some((window, _)) = self.window.as_ref()
+        {
+            // The geometry is unchanged, but the filter now affects every pixel.
+            self.history = damage::History::default();
+            window.request_redraw();
         }
         if self.bar.tick(now)
             && let Some((window, _)) = self.window.as_ref()
         {
             window.request_redraw();
         }
-        let next = [self.resize_timeout, self.bar.deadline(), self.input.deadline()]
-            .into_iter()
-            .flatten()
-            .min();
+        if self.spare.as_ref().is_some_and(|(_, deadline)| *deadline <= now) {
+            self.spare = None;
+        }
+        let next = [
+            self.connecting_until,
+            self.spare.as_ref().map(|(_, deadline)| *deadline),
+            self.resize.deadline(),
+            self.bar.deadline(),
+            self.input.deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         event_loop.set_control_flow(match next {
-            Some(deadline) => ControlFlow::wait_duration(deadline.saturating_duration_since(now)),
+            Some(deadline) => ControlFlow::WaitUntil(deadline),
             None => ControlFlow::Wait,
         });
     }
 
     fn on_resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Redundant Resumed events must keep both pools tied to one native window.
+        if self.window.is_some() {
+            return;
+        }
         let fullscreen = std::env::var("WINRDP_FULLSCREEN").is_ok_and(|v| v == "1");
         let window_attributes = WindowAttributes::default()
             .with_title(window_title())
@@ -636,9 +986,8 @@ impl RpcApp {
         match event_loop.create_window(window_attributes) {
             Ok(window) => {
                 let window = Arc::new(window);
-                if matches!(&self.input_target, InputTarget::Rpc(_)) {
-                    window.set_cursor_visible(false);
-                }
+                window.set_ime_allowed(true);
+                self.cursor.apply(&window);
                 let surface = match softbuffer::Surface::new(&self.context, Arc::clone(&window)) {
                     Ok(surface) => surface,
                     Err(error) => {
@@ -648,6 +997,7 @@ impl RpcApp {
                         return;
                     }
                 };
+                self.window_size = window.inner_size();
                 self.window = Some((window, surface));
             }
             Err(error) => {
@@ -670,6 +1020,49 @@ impl RpcApp {
         if window_id != id {
             return;
         }
+        // Winit replays keys held in a different window on X11 focus changes.
+        // Focus loss below already releases all input we forwarded.
+        if matches!(event, WindowEvent::KeyboardInput { is_synthetic: true, .. }) {
+            return;
+        }
+        // Process visibility even while the local confirmation dialog has focus.
+        let hidden = self.hidden();
+        match &event {
+            WindowEvent::Occluded(value) => self.occluded = *value,
+            WindowEvent::Resized(size) => self.window_size = *size,
+            _ => {}
+        }
+        if hidden != self.hidden() {
+            self.update_visibility(!hidden);
+        }
+        if let Some(dialog) = &mut self.certificate {
+            use crate::certificate::Action;
+            match dialog.event(self.window_size, &event) {
+                Action::Pass => {}
+                Action::Consume => return,
+                Action::Redraw => {
+                    if let Some((window, _)) = &self.window {
+                        window.request_redraw();
+                    }
+                    return;
+                }
+                Action::Answer(approved) => {
+                    if let Some(dialog) = self.certificate.take() {
+                        dialog.answer(approved);
+                    }
+                    if !approved {
+                        self.finish_close(event_loop);
+                    } else {
+                        self.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
+                        if let Some((window, _)) = &self.window {
+                            self.cursor.use_local(window, false);
+                            window.request_redraw();
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         match self.dialog_event(&event) {
             DialogOutcome::NotShown => {}
             DialogOutcome::Consumed => return,
@@ -681,6 +1074,7 @@ impl RpcApp {
             DialogOutcome::Cancel => {
                 self.close_dialog = None;
                 if let Some((window, _)) = self.window.as_ref() {
+                    self.cursor.use_local(window, self.bar.hovered());
                     window.request_redraw();
                 }
                 return;
@@ -692,8 +1086,12 @@ impl RpcApp {
 
         match event {
             WindowEvent::Resized(size) => {
+                if self.occluded || size.width == 0 || size.height == 0 {
+                    return;
+                }
                 if self.close_dialog.is_some() && !crate::modal::CloseDialog::fits(size) {
                     self.close_dialog = None;
+                    self.cursor.use_local(window, self.bar.hovered());
                 }
                 // Maximizing from the title bar means "fill the screen": go borderless full
                 // screen with the connection bar instead of keeping the desktop's title bar.
@@ -703,37 +1101,30 @@ impl RpcApp {
                     self.bar.reset();
                     return;
                 }
-                if !self.keep_resolution {
-                    self.last_size = Some(size);
-                    // Coalesce the burst of events a drag produces, but ask the server for
-                    // the new size quickly; every millisecond here is spent showing a
-                    // clipped stale frame.
-                    self.resize_timeout = Some(Instant::now() + Duration::from_millis(150));
+                if !self.keep_resolution && self.link == Link::Active {
+                    self.resize.request(
+                        size,
+                        self.scale_override
+                            .unwrap_or_else(|| scale_percent(window.scale_factor())),
+                        Instant::now(),
+                    );
                 }
                 window.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.window_size = window.inner_size();
+                if !self.keep_resolution && self.link == Link::Active {
+                    self.resize.request(
+                        self.window_size,
+                        self.scale_override.unwrap_or_else(|| scale_percent(scale_factor)),
+                        Instant::now(),
+                    );
+                }
             }
             WindowEvent::CloseRequested => self.request_close(event_loop),
             WindowEvent::DroppedFile(_) => {
                 // TODO(#110): File upload
             }
-            // WindowEvent::ReceivedCharacter(_) => {
-            // Sadly, we can't use this winit event to send RDP unicode events because
-            // of the several reasons:
-            // 1. `ReceivedCharacter` event doesn't provide a way to distinguish between
-            //    key press and key release, therefore the only way to use it is to send
-            //    a key press + release events sequentially, which will not allow to
-            //    handle long press and key repeat events.
-            // 2. This event do not fire for non-printable keys (e.g. Control, Alt, etc.)
-            // 3. This event fies BEFORE `KeyboardInput` event, so we can't make a
-            //    reasonable workaround for `1` and `2` by collecting physical key press
-            //    information first via `KeyboardInput` before processing `ReceivedCharacter`.
-            //
-            // However, all of these issues can be solved by updating `winit` to the
-            // newer version.
-            //
-            // TODO(#376): Update winit
-            // TODO(#376): Implement unicode input in native client
-            // }
             WindowEvent::KeyboardInput { event, .. }
                 if self.modifiers.control_key()
                     && self.modifiers.alt_key()
@@ -748,20 +1139,30 @@ impl RpcApp {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                let key_code = match event.physical_key {
-                    PhysicalKey::Code(key_code) => key_code,
-                    PhysicalKey::Unidentified(native_key_code) => {
-                        warn!(?native_key_code, "Unsupported physical key; ignored");
-                        return;
+                if self.link != Link::Active {
+                    if self.link.reconnecting() && event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
+                        self.confirm_close(event_loop);
                     }
+                    return;
+                }
+                let Some(key_code) = crate::keymap::physical_key(event.physical_key) else {
+                    trace!("Unsupported physical key ignored");
+                    return;
                 };
+                if key_code == KeyCode::Pause {
+                    if event.state == event::ElementState::Pressed && !event.repeat {
+                        self.input.send(&self.input_target, [ironrdp::input::Operation::Pause]);
+                    }
+                    return;
+                }
                 let Some((scancode, release_only)) = crate::keymap::map_key_code(key_code) else {
-                    warn!(?key_code, "Unsupported physical key; ignored");
+                    trace!(?key_code, "Unsupported physical key ignored");
                     return;
                 };
                 let operations: SmallVec<[ironrdp::input::Operation; 2]> = match event.state {
                     event::ElementState::Pressed => {
-                        smallvec::smallvec![ironrdp::input::Operation::KeyPressed(scancode)]
+                        self.input.press_key(&self.input_target, scancode, event.repeat);
+                        return;
                     }
                     event::ElementState::Released if release_only => smallvec::smallvec![
                         ironrdp::input::Operation::KeyPressed(scancode),
@@ -775,9 +1176,13 @@ impl RpcApp {
                 self.input.send(&self.input_target, operations);
             }
 
+            WindowEvent::Ime(event::Ime::Commit(text)) if self.link == Link::Active => {
+                self.input.commit_text(&self.input_target, &text);
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
             }
+            WindowEvent::Focused(true) => self.synchronize_keys(),
             WindowEvent::Focused(false) => {
                 self.modifiers = winit::keyboard::ModifiersState::empty();
                 // The key-up may be delivered to a different local window after
@@ -786,95 +1191,64 @@ impl RpcApp {
                 self.input.release_all(&self.input_target);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let win_size = window.inner_size();
-                if window.fullscreen().is_some() {
+                let win_size = self.window_size;
+                // A drag that began on the remote desktop keeps ownership until
+                // the actual button release, including at the screen's top edge.
+                if window.fullscreen().is_some() && !self.input.dragging() {
                     let (captured, redraw) = self.bar.pointer_moved(win_size, position.x, position.y, Instant::now());
                     if redraw {
                         window.request_redraw();
                     }
+                    self.cursor.use_local(window, captured);
                     if captured {
                         // The bar owns the pointer; the remote desktop does not see it.
                         self.input.release_buttons(&self.input_target);
                         return;
                     }
                 }
-                let on_desktop = desktop_pointer(
+                if self.link != Link::Active {
+                    return;
+                }
+                let map = if self.input.dragging() {
+                    drag_pointer
+                } else {
+                    desktop_pointer
+                };
+                let on_desktop = map(
                     (position.x, position.y),
                     win_size,
                     self.desktop_size,
-                    self.keep_resolution,
+                    self.scaled_frame.is_some(),
                 );
                 let Some((x, y)) = on_desktop else {
-                    // Over the black padding or bars beside the desktop. Keep held
-                    // buttons down: a drag past the edge ends with its real release.
+                    // Ignore unheld motion over the bars beside the desktop.
                     return;
                 };
-                let operation = ironrdp::input::Operation::MouseMove(ironrdp::input::MousePosition { x, y });
-
-                self.input.send(&self.input_target, core::iter::once(operation));
+                self.input.move_pointer(
+                    &self.input_target,
+                    ironrdp::input::MousePosition { x, y },
+                    Instant::now(),
+                );
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if (window.fullscreen().is_some() && self.bar.is_shown() && self.bar.hovered())
-                    || desktop_pointer(
-                        self.pointer,
-                        window.inner_size(),
-                        self.desktop_size,
-                        self.keep_resolution,
-                    )
-                    .is_none()
+                if self.link != Link::Active
+                    || (window.fullscreen().is_some() && self.bar.is_shown() && self.bar.hovered())
                 {
                     return;
                 }
-                let mut operations = SmallVec::<[ironrdp::input::Operation; 2]>::new();
-
-                match delta {
-                    event::MouseScrollDelta::LineDelta(delta_x, delta_y) => {
-                        if delta_x.abs() > 0.001 {
-                            operations.push(ironrdp::input::Operation::WheelRotations(
-                                ironrdp::input::WheelRotations {
-                                    is_vertical: false,
-                                    #[expect(clippy::as_conversions, reason = "casting f32 to i16")]
-                                    rotation_units: (delta_x * 100.) as i16,
-                                },
-                            ));
-                        }
-
-                        if delta_y.abs() > 0.001 {
-                            operations.push(ironrdp::input::Operation::WheelRotations(
-                                ironrdp::input::WheelRotations {
-                                    is_vertical: true,
-                                    #[expect(clippy::as_conversions, reason = "casting f32 to i16")]
-                                    rotation_units: (delta_y * 100.) as i16,
-                                },
-                            ));
-                        }
-                    }
-                    event::MouseScrollDelta::PixelDelta(delta) => {
-                        if delta.x.abs() > 0.001 {
-                            operations.push(ironrdp::input::Operation::WheelRotations(
-                                ironrdp::input::WheelRotations {
-                                    is_vertical: false,
-                                    #[expect(clippy::as_conversions, reason = "casting f64 to i16")]
-                                    rotation_units: delta.x as i16,
-                                },
-                            ));
-                        }
-
-                        if delta.y.abs() > 0.001 {
-                            operations.push(ironrdp::input::Operation::WheelRotations(
-                                ironrdp::input::WheelRotations {
-                                    is_vertical: true,
-                                    #[expect(clippy::as_conversions, reason = "casting f64 to i16")]
-                                    rotation_units: delta.y as i16,
-                                },
-                            ));
-                        }
-                    }
-                };
-
-                self.input.send(&self.input_target, operations);
+                if let Some((x, y)) = desktop_pointer(
+                    self.pointer,
+                    self.window_size,
+                    self.desktop_size,
+                    self.scaled_frame.is_some(),
+                ) {
+                    self.input
+                        .wheel(&self.input_target, ironrdp::input::MousePosition { x, y }, delta);
+                }
             }
-            WindowEvent::MouseInput { state, button, .. } if self.bar.is_shown() && self.bar.hovered() => {
+            WindowEvent::MouseInput { state, button, .. }
+                if self.bar.is_shown() && self.bar.hovered() && !self.input.dragging() =>
+            {
                 self.input.release_buttons(&self.input_target);
                 if button == event::MouseButton::Left && state == event::ElementState::Pressed {
                     match self.bar.click(Instant::now()) {
@@ -886,16 +1260,28 @@ impl RpcApp {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if state == event::ElementState::Pressed
-                    && desktop_pointer(
-                        self.pointer,
-                        window.inner_size(),
-                        self.desktop_size,
-                        self.keep_resolution,
-                    )
-                    .is_none()
-                {
+                if self.link != Link::Active {
                     return;
+                }
+                let map = if state == event::ElementState::Released && self.input.dragging() {
+                    drag_pointer
+                } else {
+                    desktop_pointer
+                };
+                let point = map(
+                    self.pointer,
+                    self.window_size,
+                    self.desktop_size,
+                    self.scaled_frame.is_some(),
+                );
+                if state == event::ElementState::Pressed && point.is_none() {
+                    return;
+                }
+                if state == event::ElementState::Pressed {
+                    window.set_ime_cursor_area(
+                        PhysicalPosition::new(self.pointer.0, self.pointer.1),
+                        PhysicalSize::new(1, 18),
+                    );
                 }
                 let mouse_button = match button {
                     event::MouseButton::Left => ironrdp::input::MouseButton::Left,
@@ -917,22 +1303,31 @@ impl RpcApp {
                     event::ElementState::Released => ironrdp::input::Operation::MouseButtonReleased(mouse_button),
                 };
 
-                self.input.send(&self.input_target, core::iter::once(operation));
+                // The picture may have changed size since the last cursor event.
+                // Release even outside the picture so drags can always end.
+                let motion =
+                    point.map(|(x, y)| ironrdp::input::Operation::MouseMove(ironrdp::input::MousePosition { x, y }));
+                self.input
+                    .send(&self.input_target, motion.into_iter().chain([operation]));
             }
             WindowEvent::CursorLeft { .. } => {
+                self.cursor.use_local(window, false);
                 if self.bar.pointer_left(Instant::now()) {
                     window.request_redraw();
                 }
             }
             WindowEvent::RedrawRequested => {
-                self.draw(event_loop, Present::Everything);
+                if self.link.close_deadline().is_none() {
+                    self.flush_due(Instant::now());
+                }
+                let present = self.frames.redraw();
+                self.draw(event_loop, present);
             }
             WindowEvent::ActivationTokenDone { .. }
             | WindowEvent::Moved(_)
             | WindowEvent::Destroyed
             | WindowEvent::HoveredFile(_)
             | WindowEvent::HoveredFileCancelled
-            | WindowEvent::Focused(true)
             | WindowEvent::Ime(_)
             | WindowEvent::CursorEntered { .. }
             | WindowEvent::PinchGesture { .. }
@@ -942,7 +1337,6 @@ impl RpcApp {
             | WindowEvent::TouchpadPressure { .. }
             | WindowEvent::AxisMotion { .. }
             | WindowEvent::Touch(_)
-            | WindowEvent::ScaleFactorChanged { .. }
             | WindowEvent::ThemeChanged(_)
             | WindowEvent::Occluded(_) => {
                 // ignore
@@ -956,10 +1350,22 @@ impl RpcApp {
                 if let Some(frame_wakeup) = &self.frame_wakeup {
                     frame_wakeup.store(false, Ordering::Release);
                 }
-                self.update_rpc_frame(event_loop);
+                self.update_rpc_frame();
             }
             ViewerEvent::Shutdown => event_loop.exit(),
         }
+    }
+
+    fn show_transport(&mut self, reliable_udp: bool, udp_version: Option<u16>) {
+        let Some((window, _)) = self.window.as_ref() else {
+            return;
+        };
+        let label = transport_label(reliable_udp, udp_version);
+        info!(%label, "Session transport");
+        window.set_title(&format!("{} ({label})", window_title()));
+        self.bar.set_transport(&label);
+        window.request_redraw();
+        write_status_file(reliable_udp, udp_version);
     }
 
     fn handle_output_event(&mut self, event_loop: &ActiveEventLoop, event: RdpOutputEvent) {
@@ -967,7 +1373,41 @@ impl RpcApp {
             return;
         };
         match event {
-            RdpOutputEvent::Connected => info!("RDP session connected"),
+            RdpOutputEvent::ConnectionFailure(_) | RdpOutputEvent::Terminated(_)
+                if self.link.close_deadline().is_some() =>
+            {
+                write_closed_status();
+                event_loop.exit();
+            }
+            RdpOutputEvent::Connected | RdpOutputEvent::AutoReconnected => {
+                self.connecting_until = None;
+                if let Link::Reconnecting { transport } = self.link {
+                    info!("RDP session automatically reconnected");
+                    self.link = Link::Active;
+                    self.resize = Resize::new(self.initial_window_size, self.initial_scale, self.frames.wayland);
+                    if !self.keep_resolution {
+                        self.resize.request(
+                            self.window_size,
+                            self.scale_override
+                                .unwrap_or_else(|| scale_percent(window.scale_factor())),
+                            Instant::now(),
+                        );
+                    }
+                    let (udp, version) = transport.unwrap_or((false, None));
+                    self.show_transport(udp, version);
+                } else {
+                    info!("RDP session connected");
+                }
+                self.synchronize_keys();
+            }
+            RdpOutputEvent::DesktopSize(size) => {
+                // Pointer mapping follows the pixels on screen until the new frame arrives.
+                debug!(
+                    width = size.width,
+                    height = size.height,
+                    "Remote desktop size confirmed"
+                );
+            }
             RdpOutputEvent::MonitorLayout(monitors) => {
                 debug!(monitor_count = monitors.len(), "Received remote monitor layout");
             }
@@ -978,11 +1418,9 @@ impl RpcApp {
             }
             RdpOutputEvent::Image { buffer, width, height } => {
                 trace!(width = ?width, height = ?height, "Received image with size");
-                self.update_frame(event_loop, buffer, width, height);
+                self.update_frame(buffer, width, height);
             }
-            // Drawn straight away rather than through a redraw request, which on X11 is also
-            // how an exposed window asks to be repainted whole: see `Present::Everything`.
-            RdpOutputEvent::FramebufferUpdated => self.draw(event_loop, Present::Changes),
+            RdpOutputEvent::FramebufferUpdated => self.frame_available(),
             RdpOutputEvent::ConnectionFailure(error) => {
                 error!(?error);
                 eprintln!("Connection error: {}", error.report().with_locations());
@@ -998,49 +1436,36 @@ impl RpcApp {
                 self.exit_code = match result {
                     Ok(reason) => {
                         println!("Terminated gracefully: {reason}");
-                        write_closed_status();
+                        write_disconnect_status(&reason);
                         proc_exit::sysexits::OK.as_raw()
                     }
                     Err(error) => {
                         error!(?error);
                         eprintln!("Active session error: {}", error.report().with_locations());
-                        write_failure_status(&Failure {
-                            reason: "session",
-                            message: "The connection to the Windows computer stopped.".to_owned(),
-                            detail: error.report().to_string(),
-                        });
+                        write_failure_status(&session_failure(self.has_desktop(), error.report().to_string()));
                         proc_exit::sysexits::PROTOCOL_ERR.as_raw()
                     }
                 };
                 event_loop.exit();
             }
-            RdpOutputEvent::PointerHidden => {
-                window.set_cursor_visible(false);
-            }
-            RdpOutputEvent::PointerDefault => {
-                window.set_cursor(CursorIcon::default());
-                window.set_cursor_visible(true);
-            }
+            RdpOutputEvent::PointerHidden => self.cursor.set_remote(window, None),
+            RdpOutputEvent::PointerDefault => self.cursor.set_remote(window, Some(Cursor::default())),
             RdpOutputEvent::PointerPosition { x, y } => {
-                if let Err(error) = window.set_cursor_position(LogicalPosition::new(x, y)) {
-                    error!(?error, "Failed to set cursor position");
+                if self.cursor.local() || self.frames.wayland {
+                    return;
+                }
+                let (x, y) = self
+                    .scaled_frame
+                    .as_ref()
+                    .and_then(|_| damage::Fit::new(self.window_size, self.desktop_size))
+                    .map_or((u32::from(x), u32::from(y)), |fit| fit.pointer(x, y));
+                if let Err(error) = window.set_cursor_position(PhysicalPosition::new(x, y)) {
+                    trace!(?error, "Compositor declined the remote pointer position");
                 }
             }
-            RdpOutputEvent::PointerBitmap(pointer) => {
-                debug!(width = ?pointer.width, height = ?pointer.height, "Received pointer bitmap");
-                match CustomCursor::from_rgba(
-                    pointer.bitmap_data.clone(),
-                    pointer.width,
-                    pointer.height,
-                    pointer.hotspot_x,
-                    pointer.hotspot_y,
-                ) {
-                    Ok(cursor) => window.set_cursor(event_loop.create_custom_cursor(cursor)),
-                    Err(error) => error!(?error, "Failed to set cursor bitmap"),
-                }
-                window.set_cursor_visible(true);
-            }
+            RdpOutputEvent::PointerBitmap(pointer) => self.cursor.bitmap(event_loop, window, pointer),
             RdpOutputEvent::DisplayResizeFallback(reason) => {
+                self.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
                 warn!(
                     ?reason,
                     "Reconnecting because dynamic display resize could not complete"
@@ -1052,11 +1477,25 @@ impl RpcApp {
                 response,
                 ..
             } => {
-                warn!(attempt, maximum_attempts, "Stopping unsupported automatic reconnect");
-                let _ = response.send(AutoReconnectDecision::Stop);
-            }
-            RdpOutputEvent::AutoReconnected => {
-                info!("RDP session automatically reconnected");
+                if self.link.close_deadline().is_some() {
+                    let _ = response.send(AutoReconnectDecision::Stop);
+                    return;
+                }
+                warn!(attempt, maximum_attempts, "Transport interrupted, reconnecting");
+                self.link = Link::Reconnecting { transport: None };
+                self.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
+                self.input = InputQueue::default();
+                self.modifiers = winit::keyboard::ModifiersState::empty();
+                self.resize.cancel();
+                self.close_dialog = None;
+                self.bar.set_transport("Reconnecting");
+                self.bar.reset();
+                window.set_title(&format!("{} (Reconnecting)", window_title()));
+                self.cursor = crate::cursor::SessionCursor::new(true);
+                self.cursor.apply(window);
+                window.request_redraw();
+                write_reconnecting_status();
+                let _ = response.send(AutoReconnectDecision::Continue);
             }
             RdpOutputEvent::RailHandshake {
                 handshake_ex_flags,
@@ -1107,12 +1546,11 @@ impl RpcApp {
                 reliable_udp,
                 udp_version,
             } => {
-                let label = transport_label(reliable_udp, udp_version);
-                info!(%label, "Session transport");
-                window.set_title(&format!("{} ({label})", window_title()));
-                self.bar.set_transport(&label);
-                window.request_redraw();
-                write_status_file(reliable_udp, udp_version);
+                if let Link::Reconnecting { transport } = &mut self.link {
+                    *transport = Some((reliable_udp, udp_version));
+                } else if self.link == Link::Active {
+                    self.show_transport(reliable_udp, udp_version);
+                }
             }
             RdpOutputEvent::WindowingOrders(_) => {}
             // Only sent to a client built with `with_desktop_updates`; the session uses a
@@ -1121,7 +1559,11 @@ impl RpcApp {
             RdpOutputEvent::MonitorLayoutRejected => {
                 warn!("The computer rejected the requested monitor layout");
             }
-            RdpOutputEvent::ServerRedirected { target } => info!(%target, "Redirected to another server"),
+            RdpOutputEvent::ServerRedirected { target } => {
+                self.connecting_until
+                    .get_or_insert_with(|| Instant::now() + CONNECTION_LIMIT);
+                info!(%target, "Redirected to another server");
+            }
             RdpOutputEvent::LogonError(info) => debug!(?info, "Logon error reported"),
             RdpOutputEvent::NetworkCharacteristics {
                 base_rtt_ms,
@@ -1131,7 +1573,12 @@ impl RpcApp {
             // Events for features this window does not offer: RemoteApp windows, touch input and
             // Microsoft Entra sign-in. A dropped sign-in request is reported to the server as
             // cancelled. Listed one by one so that a new event fails the build until it is handled.
-            RdpOutputEvent::ServerInputFlags(_)
+            RdpOutputEvent::Authentication { .. }
+            | RdpOutputEvent::KeyboardIndicators(_)
+            | RdpOutputEvent::KeyboardImeStatus(_)
+            | RdpOutputEvent::PlaySound(_)
+            | RdpOutputEvent::ServerStatus(_)
+            | RdpOutputEvent::ServerInputFlags(_)
             | RdpOutputEvent::RemoteSessionId(_)
             | RdpOutputEvent::WindowSurfaceUpdates(_)
             | RdpOutputEvent::RdpeiInputState(_)
@@ -1148,6 +1595,8 @@ impl ApplicationHandler<ViewerEvent> for RpcApp {
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.on_resumed(event_loop);
+        // The daemon can publish its first frame before the window exists.
+        self.update_rpc_frame();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: winit::window::WindowId, event: WindowEvent) {
@@ -1159,29 +1608,208 @@ impl ApplicationHandler<ViewerEvent> for RpcApp {
     }
 }
 
-impl ApplicationHandler<RdpOutputEvent> for App {
+impl ApplicationHandler<SessionEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.inner.on_about_to_wait(event_loop);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let automatic_fullscreen = self.auto_size
+            && !self.inner.keep_resolution
+            && std::env::var_os("WINRDP_FULLSCREEN").is_some_and(|value| value == "1");
+        // On a single display, request the final surface size even before the
+        // window manager processes the borderless request. No intermediate
+        // 1280x720 configure event should undo our initial desktop on restore.
+        if automatic_fullscreen {
+            let mut monitors = event_loop.available_monitors();
+            if let Some(monitor) = monitors.next()
+                && monitors.next().is_none()
+            {
+                self.inner.initial_window_size = monitor.size();
+            }
+        }
         self.inner.on_resumed(event_loop);
+        let (Some((window, _)), Some(start)) = (self.inner.window.as_ref(), self.start.take()) else {
+            return;
+        };
+        // The compositor can still be processing the full-screen request.
+        // Prefer the selected monitor's native dimensions to the temporary window.
+        let monitor = if automatic_fullscreen {
+            window
+                .current_monitor()
+                .or_else(|| event_loop.primary_monitor())
+                .map(|monitor| monitor.size())
+                .or(Some(self.inner.window_size))
+        } else {
+            None
+        };
+        let target = Target::initial(
+            self.inner.initial_window_size,
+            monitor,
+            self.auto_size,
+            self.inner.keep_resolution,
+            self.inner.scale_override,
+            scale_percent(window.scale_factor()),
+        );
+        self.inner.initial_window_size = target.size;
+        self.inner.initial_scale = target.scale;
+        self.inner.resize = Resize::new(target.size, target.scale, self.inner.frames.wayland);
+        let width = u16::try_from(target.size.width).unwrap_or(u16::MAX);
+        let height = u16::try_from(target.size.height).unwrap_or(u16::MAX);
+        debug!(width, height, scale = target.scale, "Initial remote desktop layout");
+        self.inner.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
+        start(width, height, target.scale);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: winit::window::WindowId, event: WindowEvent) {
         self.inner.on_window_event(event_loop, window_id, event);
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: RdpOutputEvent) {
-        self.inner.handle_output_event(event_loop, event);
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: SessionEvent) {
+        if event_loop.exiting() {
+            return;
+        }
+        match event {
+            SessionEvent::Output(event, dequeued) => {
+                dequeued.notify_one();
+                self.inner.handle_output_event(event_loop, event);
+            }
+            SessionEvent::LauncherClosed => {
+                if self.inner.link.close_deadline().is_none() {
+                    if self.inner.has_desktop() && !self.inner.link.reconnecting() {
+                        self.inner.confirm_close(event_loop);
+                    } else {
+                        self.inner.finish_close(event_loop);
+                    }
+                }
+            }
+            SessionEvent::EngineStopped => self.inner.stop_with_error(
+                event_loop,
+                "runtime",
+                "The remote desktop engine stopped unexpectedly. Try connecting again.",
+            ),
+            SessionEvent::Certificate(request) => {
+                if let Some((window, _)) = &self.inner.window
+                    && self.inner.link.close_deadline().is_none()
+                    && self.inner.certificate.is_none()
+                {
+                    self.inner.connecting_until = None;
+                    self.inner.certificate = Some(crate::certificate::Dialog::new(request));
+                    self.inner.history = damage::History::default();
+                    self.inner.cursor.use_local(window, true);
+                    window.request_redraw();
+                }
+            }
+            SessionEvent::CertificateExpired => {
+                self.inner.certificate = None;
+                self.inner.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
+                if let Some((window, _)) = &self.inner.window {
+                    self.inner.cursor.use_local(window, false);
+                    window.request_redraw();
+                }
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CloseKind, close_kind, desktop_pointer, overlay_damage, remote_pointer};
+    use super::{CloseKind, FrameSchedule, Present, close_kind, desktop_pointer, overlay_damage, remote_pointer};
     use crate::damage::{Damage, History, Layout, Rect};
     use winit::dpi::PhysicalSize;
+
+    #[tokio::test]
+    async fn a_stalled_window_coalesces_pointer_motion_and_keeps_control_order() {
+        use super::{RdpOutputEvent as Output, SessionEvent};
+        use ironrdp::client::output_channel::output_channel;
+        use ironrdp::session::GracefulDisconnectReason;
+
+        let (engine, receiver) = output_channel(4);
+        let (post, mut window) = tokio::sync::mpsc::unbounded_channel();
+        let bridge = tokio::spawn(super::forward_output(receiver, move |event| match event {
+            SessionEvent::Output(event, ready) => post.send((event, ready)).is_ok(),
+            _ => false,
+        }));
+        engine.try_send(Output::Connected).expect("control queue");
+        tokio::task::yield_now().await;
+        for x in 1..=20_000 {
+            engine
+                .try_send(Output::PointerPosition { x, y: 8 })
+                .expect("pointer slot");
+            if x % 100 == 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+        engine.try_send(Output::LoginComplete).expect("control queue");
+        tokio::task::yield_now().await;
+        assert_eq!(window.len(), 1);
+        let (event, ready) = window.try_recv().expect("first event");
+        assert!(matches!(event, Output::Connected));
+        ready.notify_one();
+        let (event, ready) = window.recv().await.expect("control before latest display");
+        assert!(matches!(event, Output::LoginComplete));
+        ready.notify_one();
+        let (event, ready) = window.recv().await.expect("last pointer position");
+        assert!(matches!(event, Output::PointerPosition { x: 20_000, y: 8 }));
+        engine
+            .try_send(Output::Terminated(Ok(GracefulDisconnectReason::UserInitiated)))
+            .expect("control queue");
+        ready.notify_one();
+        let (event, _ready) = window.recv().await.expect("disconnect");
+        assert!(matches!(event, Output::Terminated(_)));
+        // winit can exit as soon as the terminal event is posted.
+        assert!(bridge.await.expect("forwarder"));
+    }
+
+    #[test]
+    fn x11_expose_absorbs_pending_damage_and_frame_bursts_present_once() {
+        let mut schedule = FrameSchedule {
+            wayland: false,
+            pending: false,
+            buffer_size: None,
+        };
+        assert!(!schedule.updated());
+        assert_eq!(schedule.redraw(), Present::Everything);
+        assert!(!schedule.draw_before_wait());
+        assert!(!schedule.updated());
+        assert!(!schedule.updated());
+        assert!(schedule.draw_before_wait());
+        assert!(!schedule.draw_before_wait());
+    }
+
+    #[test]
+    fn only_a_new_wayland_buffer_size_retires_the_old_storage() {
+        let small = PhysicalSize::new(1024, 768);
+        let large = PhysicalSize::new(1280, 960);
+        for wayland in [false, true] {
+            let mut schedule = FrameSchedule {
+                wayland,
+                pending: false,
+                buffer_size: None,
+            };
+            assert!(!schedule.replace_buffers(small));
+            assert!(!schedule.replace_buffers(small));
+            assert_eq!(schedule.replace_buffers(large), wayland);
+            assert!(!schedule.replace_buffers(large));
+            assert_eq!(schedule.replace_buffers(small), wayland);
+        }
+    }
+
+    #[test]
+    fn wayland_waits_for_one_frame_callback_to_consume_all_damage() {
+        let mut schedule = FrameSchedule {
+            wayland: true,
+            pending: false,
+            buffer_size: None,
+        };
+        assert!(schedule.updated());
+        assert!(!schedule.draw_before_wait());
+        assert!(!schedule.updated());
+        assert_eq!(schedule.redraw(), Present::Changes);
+        assert!(!schedule.draw_before_wait());
+        assert_eq!(schedule.redraw(), Present::Everything);
+        assert!(schedule.updated());
+    }
 
     #[test]
     fn closing_before_the_desktop_arrives_cancels_the_connection_attempt() {
@@ -1204,6 +1832,16 @@ mod tests {
     }
 
     #[test]
+    fn dragging_outside_the_window_hits_the_screen_edge_even_before_button_release() {
+        let window = PhysicalSize::new(1280, 800);
+        let point = (1300.0, -4.0);
+        assert_eq!(super::drag_pointer(point, window, (1280, 800), false), Some((1279, 0)));
+        assert_eq!(super::drag_pointer(point, window, (1920, 1080), true), Some((1919, 0)));
+        assert_eq!(super::drag_pointer(point, window, (0, 0), false), None);
+        assert_eq!(desktop_pointer(point, window, (1920, 1080), true), None);
+    }
+
+    #[test]
     fn clicks_and_wheels_have_no_remote_target_in_letterboxing_or_padding() {
         let window = PhysicalSize::new(1600, 1200);
         assert_eq!(desktop_pointer((800.0, 20.0), window, (1920, 1080), true), None);
@@ -1212,6 +1850,22 @@ mod tests {
             Some((960, 540))
         );
         assert_eq!(desktop_pointer((1500.0, 800.0), window, (1280, 720), false), None);
+    }
+
+    #[test]
+    fn a_single_padding_column_rejects_clicks_but_keeps_a_drag_on_the_last_pixel() {
+        let desktop = (1280, 720);
+        let window = PhysicalSize::new(1281, 720);
+        let scaled = crate::damage::Fit::new(window, desktop).is_some();
+        assert_eq!(
+            desktop_pointer((1279.5, 20.0), window, desktop, scaled),
+            Some((1279, 20))
+        );
+        assert_eq!(desktop_pointer((1280.5, 20.0), window, desktop, scaled), None);
+        assert_eq!(
+            super::drag_pointer((1280.5, 20.0), window, desktop, scaled),
+            Some((1279, 20))
+        );
     }
 
     #[test]

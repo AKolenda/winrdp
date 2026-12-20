@@ -78,7 +78,7 @@ struct Args {
     gw_pass: Option<String>,
 
     /// An address on which the client will connect.
-    #[clap(env = "RDP_HOSTNAME")]
+    #[clap(env = "RDP_HOSTNAME", value_parser = parse_destination)]
     destination: Option<Destination>,
 
     /// Path to a .rdp file to read the configuration from.
@@ -96,6 +96,19 @@ struct Args {
     /// A target RDP server user password
     #[clap(short, long, env = "RDP_PASSWORD", hide_env_values = true)]
     password: Option<String>,
+
+    /// Read a single UTF-8 password from standard input up to EOF.
+    #[clap(long, conflicts_with_all = ["password", "rpc", "dump_rdp"])]
+    password_stdin: bool,
+
+    /// The launcher frames the password with a two-byte length and keeps
+    /// stdin open for the lifetime of the connection.
+    #[clap(long, requires = "password_stdin", hide = true)]
+    launcher_pipe: bool,
+
+    /// Check the server certificate and store explicitly approved exceptions here.
+    #[clap(long, value_name = "DIRECTORY", conflicts_with_all = ["rpc", "dump_rdp"])]
+    certificate_store: Option<PathBuf>,
 
     /// Proxy URL to connect to for the RDCleanPath
     ///
@@ -127,6 +140,10 @@ struct Args {
     /// The keyboard type
     #[clap(long, value_enum, default_value_t = KeyboardType::IbmEnhanced)]
     keyboard_type: KeyboardType,
+
+    /// Windows input locale ID in hex. Auto-detect by default, or use 0 for the remote default.
+    #[clap(long, env = "WINRDP_KEYBOARD_LAYOUT", value_parser = crate::keyboard_layout::parse)]
+    keyboard_layout: Option<u32>,
 
     /// The keyboard subtype (an original equipment manufacturer-dependent value)
     #[clap(long, default_value_t = 0)]
@@ -204,6 +221,23 @@ struct Args {
     #[clap(long)]
     audio_disable: bool,
 
+    /// Local playback device name or ID. Omit to follow the system default.
+    #[clap(long)]
+    audio_output_device: Option<String>,
+
+    /// Local recording device name or ID. This option does not enable microphone sharing.
+    #[clap(long)]
+    audio_input_device: Option<String>,
+
+    /// Playback buffer in milliseconds, from 20 to 2000. Defaults to 50 unless the .rdp file sets it.
+    #[clap(long, value_parser = clap::value_parser!(u64).range(20..=2000))]
+    audio_latency_ms: Option<u64>,
+
+    /// Allow a compatible server to list and select devices for the enabled audio directions.
+    /// To share multiple microphones, also pass --microphone, even if a .rdp file enables capture.
+    #[clap(long)]
+    multiple_audio_devices: bool,
+
     /// Audio input (microphone)
     ///
     /// Enables the AUDIO_INPUT (MS-RDPEAI) dynamic virtual channel so the local microphone is
@@ -276,12 +310,51 @@ struct Args {
 /// + frontend-derived client identity) and build the strongly-typed [`Config`].
 pub struct ViewerConfig {
     builder: ConfigBuilder,
+    launcher_pipe: bool,
+    certificate_store: Option<PathBuf>,
+    keyboard_layout: Option<u32>,
 
     // CLI-only settings that are not representable as `.rdp` file properties.
     log_file: Option<String>,
     dump_rdp: Option<PathBuf>,
     rpc: bool,
     rpc_endpoint: Option<String>,
+}
+
+// The launcher accepts bracketed IPv6 addresses with or without a port.
+// IronRDP already accepts an unbracketed literal or a full socket address.
+fn parse_destination(input: &str) -> anyhow::Result<Destination> {
+    let address = input.trim();
+    if let Some(host) = address.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let ip = host
+            .parse::<std::net::Ipv6Addr>()
+            .context("invalid bracketed IPv6 address")?;
+        return Destination::new(ip.to_string());
+    }
+    Destination::new(address)
+}
+
+fn read_password(input: impl std::io::Read) -> anyhow::Result<String> {
+    use std::io::Read as _;
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    input.take(4097).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        !bytes.is_empty() && bytes.len() <= 4096 && !bytes.contains(&0),
+        "invalid password length or character"
+    );
+    Ok(std::str::from_utf8(&bytes)
+        .context("expected a UTF-8 password")?
+        .to_owned())
+}
+
+fn read_launcher_password(mut input: impl std::io::Read) -> anyhow::Result<String> {
+    let mut prefix = [0; 2];
+    input.read_exact(&mut prefix)?;
+    let length = u16::from_be_bytes(prefix);
+    anyhow::ensure!((1..=4096).contains(&length), "invalid password length");
+    let password = read_password(input.take(u64::from(length)))?;
+    anyhow::ensure!(password.len() == usize::from(length), "incomplete launcher input");
+    Ok(password)
 }
 
 impl ViewerConfig {
@@ -297,12 +370,19 @@ impl ViewerConfig {
         // `parse_from` exits the process itself, which would bypass the status file
         // the launcher reads. `--help` and `--version` still arrive here as errors
         // and are printed the way clap would have printed them.
-        let args = match Args::try_parse_from(args) {
+        let mut args = match Args::try_parse_from(args) {
             Ok(args) => args,
             Err(error) if !error.use_stderr() => error.exit(),
             Err(error) => return Err(anyhow::Error::new(error).context("command line")),
         };
 
+        let launcher_pipe = args.launcher_pipe;
+        if launcher_pipe {
+            args.password = Some(read_launcher_password(std::io::stdin().lock())?);
+        } else if args.password_stdin {
+            args.password = Some(read_password(std::io::stdin().lock())?);
+        }
+        let certificate_store = args.certificate_store.take();
         let mut properties = ironrdp_propertyset::PropertySet::new();
 
         if let Some(rdp_file) = &args.rdp_file {
@@ -325,6 +405,9 @@ impl ViewerConfig {
             }
             return Ok(Self {
                 builder: ConfigBuilder::new(),
+                launcher_pipe: false,
+                certificate_store: None,
+                keyboard_layout: None,
                 log_file,
                 dump_rdp: None,
                 rpc: true,
@@ -340,8 +423,17 @@ impl ViewerConfig {
         // offered, and IRONRDP_EGFX=1 advertises the graphics pipeline.
         let env_on = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
         let mut builder = builder
+            // Fall through to the next resolved address if this one never answers.
+            .with_tcp_connect_attempt_timeout(Duration::from_secs(8))
             .with_udp_transport(env_on("IRONRDP_UDP"))
             .with_graphics_pipeline(env_on("IRONRDP_EGFX"));
+        if args.audio_latency_ms.is_none()
+            && properties
+                .get::<i64>(ironrdp::client::audio::LATENCY_PROPERTY)
+                .is_none()
+        {
+            builder = builder.with_audio_latency(Duration::from_millis(50));
+        }
         match std::env::var("IRONRDP_UDP_OFFER").as_deref() {
             Ok("1") => builder = builder.with_udp_offer_version(UdpVersion::V1),
             Ok("2") => builder = builder.with_udp_offer_version(UdpVersion::V2),
@@ -358,6 +450,7 @@ impl ViewerConfig {
         let enable_smartcard = args.smartcard || properties.enable_smartcard().unwrap_or(false);
 
         // CLI arguments take precedence: apply them on top of the `.rdp`-derived builder.
+        let keyboard_layout = args.keyboard_layout;
         let mut builder = apply_cli_to_builder(builder, args, redirect_clipboard, redirect_webauthn);
         builder = if enable_smartcard {
             builder.with_rdpdr(true).with_smartcard(true)
@@ -367,6 +460,9 @@ impl ViewerConfig {
 
         Ok(Self {
             builder,
+            launcher_pipe,
+            certificate_store,
+            keyboard_layout,
             log_file,
             dump_rdp,
             rpc: false,
@@ -374,12 +470,47 @@ impl ViewerConfig {
         })
     }
 
+    /// Only sessions started with the launcher's private pipe watch for its closure.
+    pub fn launcher_pipe(&self) -> bool {
+        self.launcher_pipe
+    }
+
+    /// Detect a layout only for an interactive connection without an explicit preference.
+    pub fn with_local_keyboard(mut self, event_loop: &winit::event_loop::EventLoop<crate::app::SessionEvent>) -> Self {
+        self.keyboard_layout = self
+            .keyboard_layout
+            .or_else(|| crate::keyboard_layout::detect(event_loop));
+        self
+    }
+
+    /// Install the window prompt before any network authentication can run.
+    pub fn with_certificate_prompt(
+        mut self,
+        proxy: winit::event_loop::EventLoopProxy<crate::app::SessionEvent>,
+    ) -> Self {
+        if let Some(directory) = self.certificate_store.take() {
+            let check = crate::certificate::verifier(directory, proxy);
+            self.builder = self
+                .builder
+                .with_certificate_validation_callback(std::sync::Arc::new(check));
+        }
+        self
+    }
+
     pub fn into_config(self) -> anyhow::Result<Config> {
+        anyhow::ensure!(
+            self.certificate_store.is_none(),
+            "certificate verification needs a session window"
+        );
         // When dumping, the built config is only used to observe the effective, secret-stripped
         // PropertySet; we never start a session. Secrets are stripped on `build()` anyway, so there
         // is no point prompting for them: fill a placeholder instead.
         let dump = self.dump_rdp.is_some();
-        prompt_missing(self.builder, dump)
+        let builder = match self.keyboard_layout {
+            Some(layout) => self.builder.with_keyboard_layout(layout),
+            None => self.builder,
+        };
+        prompt_missing(builder, dump)
     }
 
     /// Path to the log file requested on the CLI, if any.
@@ -512,12 +643,26 @@ fn apply_cli_to_builder(
     };
     builder = builder.with_webauthn(webauthn);
 
+    // Sharing the list of local devices requires an explicit choice, even for an imported file.
+    builder = builder
+        .with_audio_endpoint_redirection(args.multiple_audio_devices)
+        .with_sync_server_default_audio_device(false);
     if args.audio_disable {
         builder = builder.with_sound(false);
     }
 
-    if args.microphone {
-        builder = builder.with_audio_capture(true);
+    if let Some(device) = args.audio_output_device {
+        builder = builder.with_audio_output_device(Some(device));
+    }
+    if let Some(device) = args.audio_input_device {
+        builder = builder.with_audio_input_device(Some(device));
+    }
+    if let Some(ms) = args.audio_latency_ms {
+        builder = builder.with_audio_latency(Duration::from_millis(ms));
+    }
+    if args.microphone || args.multiple_audio_devices {
+        // A file granting access to one input cannot grant access to every local microphone.
+        builder = builder.with_audio_capture(args.microphone);
     }
 
     // CLI-only knobs that are not representable as `.rdp` properties.
@@ -652,5 +797,190 @@ fn resolve_clipboard_type(cli: ClipboardType, redirect_clipboard: bool) -> Resol
         ClipboardType::Enable => ResolvedClipboardType::Enable,
         ClipboardType::Disable => ResolvedClipboardType::Disable,
         ClipboardType::Stub => ResolvedClipboardType::Stub,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_ipv6_address_keeps_the_same_host_with_or_without_a_port() {
+        for (input, port) in [
+            ("[2001:db8::1]", 3389),
+            ("2001:db8::1", 3389),
+            ("[2001:db8::1]:3390", 3390),
+        ] {
+            let dest = parse_destination(input).expect("IPv6 address");
+            assert_eq!(dest.name(), "2001:db8::1");
+            assert_eq!(dest.port(), port);
+        }
+    }
+
+    #[test]
+    fn the_launcher_prefix_delimits_only_the_password_and_a_short_write_is_rejected() {
+        let mut input = &b"\0\x05 \xc5\xbe\n x"[..];
+        assert_eq!(
+            super::read_launcher_password(&mut input).expect("complete frame"),
+            " ž\n "
+        );
+        assert_eq!(input, b"x");
+        for invalid in [b"\0".as_slice(), b"\0\0", b"\0\x03ab", b"\x10\x01", b"\0\x02z\0"] {
+            assert!(super::read_launcher_password(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn pipe_password_preserves_whitespace_and_rejects_oversized_or_invalid_input() {
+        assert_eq!(
+            super::read_password(&b"  sample\n "[..]).expect("valid UTF-8 password"),
+            "  sample\n "
+        );
+        assert!(super::read_password(&b""[..]).is_err());
+        assert!(super::read_password(&b"x\0y"[..]).is_err());
+        assert!(super::read_password(&[0xff][..]).is_err());
+        assert!(super::read_password(&[1; 4096][..]).is_ok());
+        assert!(super::read_password(&[1; 4097][..]).is_err());
+    }
+
+    use super::*;
+
+    #[test]
+    fn a_selected_layout_reaches_the_connector() {
+        for (layout, id) in [("0000041A", 0x041a), ("0x10409", 0x0001_0409), ("0", 0)] {
+            let config = parse_config_from([
+                "winrdp-session",
+                "desktop.example",
+                "--username",
+                "example",
+                "--password",
+                "test-only",
+                "--keyboard-layout",
+                layout,
+            ])
+            .expect("valid layout identifier");
+            assert_eq!(config.connector().keyboard_layout, id);
+        }
+    }
+
+    #[test]
+    fn the_standalone_viewer_uses_the_same_low_delay_buffer_as_the_launcher() {
+        let config = parse_config_from([
+            "winrdp-session",
+            "desktop.example",
+            "--username",
+            "example",
+            "--password",
+            "test-only",
+        ])
+        .expect("default audio settings");
+        assert_eq!(config.channels().audio.latency, Some(Duration::from_millis(50)));
+        assert!(!config.channels().audio_endpoints.enabled);
+        assert_eq!(config.tcp_connect_attempt_timeout(), Some(Duration::from_secs(8)));
+    }
+
+    #[test]
+    fn a_selected_device_does_not_enable_microphone_redirection() {
+        let config = parse_config_from([
+            "winrdp-session",
+            "desktop.example",
+            "--username",
+            "example",
+            "--password",
+            "test-only",
+            "--audio-input-device",
+            "alsa:USB",
+            "--audio-output-device",
+            "alsa:Headphones",
+            "--audio-latency-ms",
+            "50",
+        ])
+        .expect("valid session arguments");
+        let channels = config.channels();
+        assert!(!channels.audio_capture);
+        assert_eq!(channels.audio.input_device.as_deref(), Some("alsa:USB"));
+        assert_eq!(channels.audio.output_device.as_deref(), Some("alsa:Headphones"));
+        assert_eq!(channels.audio.latency, Some(Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn a_connection_file_cannot_expand_a_single_microphone_to_every_input() {
+        let file = tempfile::NamedTempFile::new().expect("temporary connection file");
+        std::fs::write(
+            file.path(),
+            concat!(
+                "full address:s:desktop.example\r\n",
+                "audiocapturemode:i:1\r\n",
+                "ironrdp_redirectmultipleaudiodevices:i:1\r\n",
+                "ironrdp_syncserverdefaultaudiodevice:i:1\r\n",
+            ),
+        )
+        .expect("write audio permissions");
+        let mut args = vec![
+            "winrdp-session",
+            "--rdp-file",
+            file.path().to_str().expect("test file path"),
+            "--username",
+            "example",
+            "--password",
+            "test-only",
+        ];
+        let single = parse_config_from(&args).expect("selected input");
+        assert!(single.channels().audio_capture);
+        assert!(!single.channels().audio_endpoints.enabled);
+        assert!(!single.channels().audio_endpoints.sync_server_default_device);
+        args.push("--multiple-audio-devices");
+        let outputs = parse_config_from(&args).expect("multiple speakers");
+        assert!(outputs.channels().audio_endpoints.enabled);
+        assert!(!outputs.channels().audio_capture);
+        assert!(!outputs.channels().audio_endpoints.sync_server_default_device);
+        args.push("--microphone");
+        let all = parse_config_from(args).expect("multiple inputs");
+        assert!(all.channels().audio_endpoints.enabled && all.channels().audio_capture);
+    }
+
+    #[test]
+    fn listing_speakers_never_grants_microphone_access() {
+        let config = parse_config_from([
+            "winrdp-session",
+            "desktop.example",
+            "--username",
+            "example",
+            "--password",
+            "test-only",
+            "--multiple-audio-devices",
+        ])
+        .expect("multiple playback devices");
+        let channels = config.channels();
+        assert!(channels.audio_endpoints.enabled && channels.sound);
+        assert!(!channels.audio_endpoints.sync_server_default_device);
+        assert!(!channels.audio_capture);
+    }
+
+    #[test]
+    fn microphone_redirection_is_independent_of_speaker_playback() {
+        let config = parse_config_from([
+            "winrdp-session",
+            "desktop.example",
+            "--username",
+            "example",
+            "--password",
+            "test-only",
+            "--audio-disable",
+            "--microphone",
+            "--multiple-audio-devices",
+            "--audio-input-device",
+            "USB headset",
+        ])
+        .expect("capture with muted playback");
+        let channels = config.channels();
+        assert!(channels.audio_capture && channels.audio_endpoints.enabled);
+        assert!(!channels.sound);
+        assert_eq!(channels.audio.input_device.as_deref(), Some("USB headset"));
+    }
+
+    #[test]
+    fn reject_playback_delays_outside_the_supported_range() {
+        for delay in ["0", "19", "2001"] {
+            assert!(Args::try_parse_from(["winrdp-session", "--audio-latency-ms", delay]).is_err());
+        }
     }
 }

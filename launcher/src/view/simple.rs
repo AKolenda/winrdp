@@ -127,7 +127,18 @@ fn quick(app: &App, t: Tokens) -> (Element<'_>, Element<'_>) {
         label("Pick a computer, or type an address.", 12, t.mute).into()
     };
     let form = column![
-        label("Computer", 13, t.ink),
+        row![
+            label("Computer", 13, t.ink).width(Fill),
+            button(
+                row![icon(&ICONS.share, 16.0, t.accent), label("Share this PC", 13, t.accent)]
+                    .spacing(6)
+                    .align_y(Vertical::Center)
+            )
+            .padding(0)
+            .style(style::link(t))
+            .on_press(Message::OpenSharing),
+        ]
+        .align_y(Vertical::Center),
         Space::new().height(6),
         field,
         container(account).height(41).align_y(Vertical::Center),
@@ -305,8 +316,12 @@ fn options(app: &App, t: Tokens) -> Element<'_> {
             container(toggle("Printer", o.printer, ConnectionOption::Printer)).width(Fill)
         ],
     ]
-    .spacing(15)
-    .padding(padding::vertical(14).left(25));
+    .extend(
+        super::widgets::audio_devices_label(o)
+            .map(|label| toggle(label, o.multiple_audio_devices, ConnectionOption::MultipleAudioDevices)),
+    )
+    .spacing(11)
+    .padding(padding::vertical(12).left(25));
     // Leave room between the scrollbar and the window's resize border.
     container(scroll(t, panel).height(Fill))
         .padding(padding::right(13))

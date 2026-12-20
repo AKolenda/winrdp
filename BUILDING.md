@@ -18,8 +18,12 @@ For an existing checkout, initialize the pinned IronRDP fork before building:
 git submodule update --init --recursive
 ```
 
-The fork lives at https://github.com/AKolenda/ironrdp-winrdp, on the `winrdp`
-branch. Use the committed submodule revision for reproducible builds.
+The fork lives on the
+[`winrdp-performance-2026-12-15` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/winrdp-performance-2026-12-15).
+The pinned [fork revision `eb6b95e0`](https://github.com/AKolenda/ironrdp-winrdp/commit/eb6b95e0d6db6ea4eb6e7df16323d56c87272ca5)
+includes Devolutions/IronRDP through
+[`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
+Use the committed submodule revision for reproducible builds.
 
 ## Install dependencies
 
@@ -66,6 +70,30 @@ system packages.
 Review [third-party notices](docs/THIRD-PARTY.md) before publishing binary releases.
 Downloads should be attached to [GitHub Releases](https://github.com/AKolenda/winrdp/releases).
 
+## Desktop sharing
+
+Hosting is optional. A GNOME or Zorin Wayland session uses the distribution's
+GNOME Remote Desktop service and the user's existing keyring. For a minimal
+GNOME installation on Debian or Ubuntu, install the missing components with
+
+```sh
+sudo apt install gnome-remote-desktop gnome-control-center gnome-keyring iproute2 libglib2.0-bin openssl xdg-user-dirs
+```
+
+Sign in to the graphical desktop and use [Share this PC](README.md#connect-from-windows-to-zorin-or-debian).
+Only the separate system Remote Login option needs administrator approval on
+an already provisioned machine. Do not pass a sharing password to `grdctl` on
+the command line. Win RDP uses GNOME's private settings interfaces.
+
+The Debian package ships a vendor systemd drop-in at
+`/usr/lib/systemd/system/gnome-remote-desktop.service.d/60-winrdp.conf`.
+It orders system Remote Login after GDM when both services start. This
+avoids a missing login handover seen on Zorin 18.2 with GNOME Remote
+Desktop 46.3. It adds no activation dependency, changes no user service
+and runs no administrator helper. Installation and removal leave running
+sessions alone. Reboot to apply the ordering change. Removing the package
+removes this rule and leaves GNOME's own sharing preferences intact.
+
 ## Verify changes
 
 ```sh
@@ -82,7 +110,9 @@ commands as CI. See [development guidelines](docs/DEVELOPMENT.md) for the module
 boundaries and the policy for adding or suppressing checks.
 
 After a dependency change, `cargo xtask notices` regenerates the third-party notice
-inventory. `cargo xtask` with no command lists every task.
+inventory. The check reads the IronRDP pointer in `HEAD`, so commit the updated
+submodule pointer and the generated notices together before verifying the new
+revision. `cargo xtask` with no command lists every task.
 
 A successful build does not validate live RDP behavior. Before a release, test
 new and saved computers, invalid credentials, resizing and fullscreen, reconnect,
@@ -111,11 +141,10 @@ sudo apt remove winrdp-next
 
 ## Runtime switches
 
-The launcher sets these for every session it starts; they are listed here because
-they are the only way to change what a session does without rebuilding. Names
-beginning `WINRDP_` are read by the launcher and passed to the session binary; the
-`IRONRDP_` names are what the session binary itself reads, so they are the ones to
-use when running `winrdp-session` by hand.
+For rows with two names, the launcher reads the first variable and passes
+the second to `winrdp-session`. When starting the session binary directly,
+use the second name. Enable UDP and EGFX explicitly in standalone tests.
+Run `winrdp-session --help` for per-session options.
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -123,17 +152,38 @@ use when running `winrdp-session` by hand.
 | `WINRDP_UDP_OFFER` / `IRONRDP_UDP_OFFER` | `2` | RDP-UDP version to offer. Run by hand, the session binary offers version 3 unless this is set, and hosts that do not implement it never answer the SYN. |
 | `WINRDP_EGFX` / `IRONRDP_EGFX` | `1` | The graphics pipeline (MS-RDPEGFX). `0` falls back to bitmap updates. |
 | `WINRDP_FULLSCREEN` | from the connect dialog | Opens the session window borderless full screen. |
+| `WINRDP_KEEP_RESOLUTION` | fixed profiles only | `1` keeps the desktop resolution and scales it into the window. The launcher derives this from the saved resolution. |
+| `WINRDP_KEYBOARD_LAYOUT` | detected at connection time | Hexadecimal Windows keyboard layout ID. An explicit `--keyboard-layout` takes precedence. Use `0` for the server default. |
+| `WINRDP_AUTO_RECONNECT` | enabled when supported | `0` disables the single reconnect attempt after a transport interruption. It requires a server-issued cookie and respects Remote Credential Guard and the profile’s reconnect opt-out. |
 | `WINRDP_PRINTER` | unset | Offers a printer to the session: `default`, a CUPS destination name, or `folder:<dir>` to keep jobs as PostScript files. |
 | `WINRDP_TITLE` | the saved computer name | The session window title, and the name the disconnect dialog asks about. |
 | `WINRDP_STATUS_FILE` | set by the launcher | Where the session publishes its transport, and why it stopped. The launcher reads it for the tab badge and the failure message. |
 | `WINRDP_SESSION_BIN` | the installed binary | Another session executable, for development. |
 | `WINRDP_SYSTEM_FRAME` | unset | `1` uses the system window frame for the launcher window. |
-| `IRONRDP_LOG` | `info,ironrdp_client=debug` | Tracing filter for the session log. |
+| `IRONRDP_LOG` | `info` in the launcher, `warn` standalone | Set `info,ironrdp_perf=debug` to include per-second performance measurements. |
+| `WINRDP_ROTATE_LOG` | `1` in the launcher | Rotate a session log at 4 MiB and keep one previous segment with the `.1` suffix. Standalone file logs opt in with `1`. |
+
+Use `--audio-output-device` and `--audio-input-device` with a device name
+or ID. Omitting them follows the system defaults. Playback uses a 50 ms target unless a profile or
+`--audio-latency-ms` specifies another value (20–2000 ms).
+
+`--microphone` enables recording. In single-device mode, a file with
+`audiocapturemode:i:1` can also enable the selected microphone. The session
+ignores file settings that offer multiple devices or let the remote server
+set a persistent default. Use `--multiple-audio-devices` to list local
+outputs for a compatible server. Add `--microphone` to list inputs too.
+Use `--audio-disable` with both switches to offer only inputs. Each
+microphone stream has its own capture worker. The single-device channels
+remain available for hosts without multi-device support.
 
 ### Reading a session log
 
 - `RDP-UDP handshake complete version=2` — the tunnel came up.
 - `session transport reliable_udp=true udp_version=2` — graphics are on the tunnel.
   The window title and the launcher tab show the same thing (`UDP v2` or `TCP`).
-- `session perf transport="udp" fps=… kbps=… busy_pct=…` — one line per second,
-  with decode time and totals; this is what the throughput comparison above uses.
+- `session perf transport="udp" fps=… kbps=… busy_pct=…` reports per-second
+  activity, conversion and presentation costs when performance logging is enabled.
+- `RDP-UDP stats` at tunnel shutdown reports duplicate and out-of-order
+  packets, client retransmissions, receive-window drops and smoothed RTT for
+  versions 1 and 2. A retransmission can reflect lost feedback or reordering.
+  These counters cannot establish the physical link's loss rate.

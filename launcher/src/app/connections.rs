@@ -4,11 +4,17 @@ use iced::Task;
 use iced::widget::{Id, operation};
 
 use crate::backend::{Credentials, Ended};
-use crate::library::{Profile, now_iso};
+use crate::library::Profile;
 
 use super::{
     App, Confirm, Confirmed, ConnectionOptions, Dialog, Message, PASSWORD, PasswordForm, Secret, Session, SessionState,
 };
+
+enum PasswordUse {
+    Once,
+    Remember,
+    FromKeyring,
+}
 
 impl App {
     pub fn password_dialog(&self) -> Option<&PasswordForm> {
@@ -65,7 +71,8 @@ impl App {
             };
         }
         let credentials = Credentials::from(&p);
-        let lookup = refused.is_none().then(|| self.credential_request());
+        let previously_refused = self.refused_passwords.contains(&credentials);
+        let lookup = (refused.is_none() && !previously_refused).then(|| self.credential_request());
         let task = lookup.map_or_else(Task::none, |request| {
             let credentials = credentials.clone();
             Task::perform(self.backend.saved_password(&credentials), move |result| {
@@ -85,7 +92,7 @@ impl App {
             error: refused,
             password: Secret::default(),
             fullscreen: p.fullscreen,
-            remember,
+            remember: remember || previously_refused,
         }));
         Task::batch([operation::focus(Id::new(PASSWORD)), task])
     }
@@ -113,7 +120,7 @@ impl App {
             return Task::none();
         };
         self.dialogs.remove(index);
-        match self.start_session(&profile, password.as_str(), profile.fullscreen, true) {
+        match self.start_session(&profile, password, profile.fullscreen, PasswordUse::FromKeyring) {
             Ok(()) => Task::none(),
             Err(error) => self.notify(error),
         }
@@ -131,31 +138,37 @@ impl App {
         if Credentials::from(&p) != form.credentials {
             return self.notify("The computer changed. Connect again to confirm its address and account.");
         }
-        if let Err(e) = self.start_session(&p, form.password.as_str(), form.fullscreen, form.remember) {
-            return self.notify(e);
+        let choice = if form.remember {
+            PasswordUse::Remember
+        } else {
+            PasswordUse::Once
+        };
+        match self.start_session(&p, form.password, form.fullscreen, choice) {
+            Ok(()) => Task::none(),
+            Err(error) => self.notify(error),
         }
-        if !form.remember {
-            return Task::none();
-        }
-        // Remembered as the connection starts; a refusal forgets it again (`report_end`).
-        Task::perform(self.backend.save_password(&p, form.password.as_str()), move |result| {
-            Message::PasswordStored {
-                credentials: form.credentials,
-                result,
-            }
-        })
-        // `form.password` is zeroized as it drops here.
     }
     pub(super) fn password_stored(&mut self, credentials: Credentials, result: Result<(), String>) -> Task<Message> {
         match result {
             Ok(()) if !self.current_credentials(&credentials) => self.forget_credentials(credentials, None),
-            Ok(()) => Task::none(),
+            Ok(()) => {
+                self.refused_passwords.remove(&credentials);
+                Task::none()
+            }
             Err(error) => self.notify(format!("The password was not remembered. {error}")),
         }
     }
 
-    fn start_session(&mut self, p: &Profile, password: &str, fullscreen: bool, remembered: bool) -> Result<(), String> {
-        let session = self.backend.launch(p, password, fullscreen)?;
+    fn start_session(
+        &mut self,
+        p: &Profile,
+        password: Secret,
+        fullscreen: bool,
+        choice: PasswordUse,
+    ) -> Result<(), String> {
+        let session = self
+            .backend
+            .launch(p, password.as_str(), fullscreen, &self.library.preferences.audio)?;
         self.sessions.push(Session {
             id: session,
             name: p.name.clone(),
@@ -164,7 +177,8 @@ impl App {
             transport: None,
             stamped: false,
             credentials: Credentials::from(p),
-            remembered,
+            remembered: !matches!(choice, PasswordUse::Once),
+            to_remember: matches!(choice, PasswordUse::Remember).then_some(password),
         });
         Ok(())
     }
@@ -176,18 +190,28 @@ impl App {
             return Task::none();
         }
         session.stamped = true;
-        let profile_id = session.profile_id.clone();
-        let Some(mut p) = self.profile(&profile_id).cloned() else {
+        let credentials = session.credentials.clone();
+        let pending = session.to_remember.take();
+        if self.profile(&credentials.profile_id).map(Credentials::from).as_ref() != Some(&credentials) {
+            return Task::none();
+        }
+        self.library = match self.backend.record_connection(&credentials) {
+            Ok(library) => library,
+            Err(e) => return self.notify(e),
+        };
+        let Some(profile) = self
+            .library
+            .get(&credentials.profile_id)
+            .filter(|p| Credentials::from(*p) == credentials)
+        else {
+            self.resync();
             return Task::none();
         };
-        p.last_connected = now_iso();
-        match self.backend.save_profile(p) {
-            Ok((library, _)) => {
-                self.library = library;
-                Task::none()
-            }
-            Err(e) => self.notify(e),
-        }
+        pending.map_or_else(Task::none, |password| {
+            Task::perform(self.backend.save_password(profile, password.as_str()), move |result| {
+                Message::PasswordStored { credentials, result }
+            })
+        })
     }
     /// A desktop window that closed by itself. The session publishes why it stopped;
     /// without this a mistyped password just closed the window and said nothing.
@@ -195,6 +219,9 @@ impl App {
         let name = session
             .as_ref()
             .map_or_else(|| "The desktop".to_owned(), |s| s.name.clone());
+        if let Some(report) = ended.report.as_ref().filter(|r| r.state == "ended") {
+            return self.notify(format!("{name}: {}", report.message));
+        }
         let Some(failure) = ended.report.as_ref().filter(|r| r.state == "failed") else {
             // No word from the session at all: it stopped before it could report.
             if let Some(s) = &session
@@ -218,15 +245,12 @@ impl App {
         };
         let toast = self.notify(format!("{name}: {}{detail}", failure.message));
         match session {
-            Some(s) if retry => {
-                // A failure from an older endpoint cannot clear or prompt for a newly edited one.
-                let forget = self.forget_credentials(s.credentials.clone(), None);
-                if !self.current_credentials(&s.credentials) {
-                    return Task::batch([toast, forget]);
+            Some(s) if retry && self.current_credentials(&s.credentials) => {
+                if s.remembered && s.to_remember.is_none() && !s.stamped {
+                    self.refused_passwords.insert(s.credentials);
                 }
                 Task::batch([
                     toast,
-                    forget,
                     self.prompt_password(&s.profile_id, Some(failure.message.clone()), s.remembered),
                 ])
             }
@@ -254,7 +278,11 @@ impl App {
                     session.state = SessionState::Connected;
                 }
             }
-            if session.transport.is_some() {
+            if session
+                .transport
+                .as_ref()
+                .is_some_and(|t| matches!(t.transport.as_str(), "tcp" | "udp"))
+            {
                 tasks.push(self.stamp_connected(index));
             }
         }
@@ -262,7 +290,7 @@ impl App {
     }
     pub(super) fn close_session(&mut self, id: &str) {
         if let Some(index) = self.sessions.iter().position(|s| s.id == id) {
-            self.backend.kill(id);
+            self.backend.disconnect(id);
             self.sessions.remove(index);
         }
     }

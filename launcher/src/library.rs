@@ -28,13 +28,16 @@ pub struct Profile {
     /// Redirect the local microphone into the session (MS-RDPEAI).
     #[serde(default)]
     pub microphone: bool,
+    /// Let this computer select devices in the enabled directions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple_audio_devices: bool,
     /// Offer a "Win RDP" printer in the session; jobs go to the local default printer,
     /// or to ~/Downloads as PostScript when there is none.
     #[serde(default)]
     pub printer: bool,
     #[serde(default)]
     pub fullscreen: bool,
-    // The next four are kept so libraries round-trip through older releases; nothing reads them.
+    // Keep these three settings for compatibility with older releases.
     #[serde(default)]
     pub all_monitors: bool,
     #[serde(default)]
@@ -99,6 +102,7 @@ impl Profile {
             clipboard: true,
             audio: true,
             microphone: false,
+            multiple_audio_devices: false,
             printer: false,
             fullscreen: false,
             all_monitors: false,
@@ -152,6 +156,8 @@ pub enum Layout {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Preferences {
     pub dark: bool,
+    #[serde(default, skip_serializing_if = "crate::audio::Settings::is_default")]
+    pub audio: crate::audio::Settings,
     /// Retired in 0.7.6: the app used to open Settings at startup. Accepted so
     /// libraries written by earlier versions still load, and dropped on save.
     #[serde(default, skip_serializing)]
@@ -171,6 +177,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             dark: false,
+            audio: crate::audio::Settings::default(),
             open_settings: false,
             layout: Layout::Simple,
             host_checked: false,
@@ -226,7 +233,38 @@ impl Library {
 pub struct Store {
     pub path: PathBuf,
 }
+
+/// Exclusive access to the saved library until this guard is dropped.
+pub struct EditLock(fs::File);
+
+impl Drop for EditLock {
+    fn drop(&mut self) {
+        // A child started during a save can share the file description until exec.
+        // Closing our handle alone would leave the lock held in the meantime.
+        let _ = self.0.unlock();
+    }
+}
+
 impl Store {
+    /// Lock a stable sibling of the library. The library itself is replaced
+    /// by rename, so a lock on it would stop protecting the next reader.
+    pub fn edit_lock(&self) -> Result<EditLock, String> {
+        let parent = self.path.parent().ok_or("Invalid library directory")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(self.path.with_extension("lock"))
+            .map_err(|e| e.to_string())?;
+        lock.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => "Another window is saving the library. Try again.".to_string(),
+            fs::TryLockError::Error(e) => e.to_string(),
+        })?;
+        Ok(EditLock(lock))
+    }
+
     pub fn load(&self) -> Result<Library, String> {
         if !self.path.exists() {
             return Ok(Library::default());
@@ -338,11 +376,30 @@ mod tests {
         let library: Library = serde_json::from_str(text).unwrap();
         assert_eq!(library.preferences.layout, Layout::Simple);
         assert!(library.computers[0].clipboard && library.computers[0].audio);
+        assert!(!library.computers[0].multiple_audio_devices);
         let saved = serde_json::to_string(&library).unwrap();
         assert!(!saved.contains("openSettings") && !saved.contains("hostChecked"));
+        assert!(!saved.contains("multipleAudioDevices"));
         assert!(saved.contains(r#""layout":"simple""#) && saved.contains(r#""keyboardLayout":1033"#));
         assert!(serde_json::from_str::<Library>(&text.replace("\"dark\"", "\"unknown\":1,\"dark\"")).is_err());
     }
+    #[test]
+    fn a_writer_cannot_start_a_second_edit_while_the_library_is_replaced() {
+        let directory = std::env::temp_dir().join(format!("winrdp-edit-{}", uuid::Uuid::new_v4()));
+        let store = Store {
+            path: directory.join("computers.json"),
+        };
+        let lock = store.edit_lock().unwrap();
+        store.save(&Library::default()).unwrap();
+        // A concurrently launched child can hold a copy until it calls exec.
+        let inherited = lock.0.try_clone().unwrap();
+        assert!(store.edit_lock().is_err());
+        drop(lock);
+        drop(store.edit_lock().unwrap());
+        drop(inherited);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn upsert_validates_and_assigns_an_identifier() {
         let mut library = Library::default();

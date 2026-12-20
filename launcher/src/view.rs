@@ -32,6 +32,7 @@ pub fn view(app: &App) -> Element<'_> {
             Dialog::Computer(form) => dialogs::computer(t, form),
             Dialog::Password(form) => dialogs::password(t, form),
             Dialog::Confirm(confirm) => dialogs::confirm(t, confirm),
+            Dialog::Sharing => settings::sharing_dialog(app, t),
             Dialog::Settings => settings::view(app, t),
         };
         layers.push(opaque(container(body).center(Fill).padding(12).style(style::backdrop)));

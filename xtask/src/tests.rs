@@ -23,6 +23,17 @@ fn desktop_file_keeps_a_separate_identity() {
 }
 
 #[test]
+fn remote_login_only_orders_services_that_are_already_starting() {
+    let config = read("packaging/60-winrdp.conf");
+    let settings: Vec<_> = config
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    assert_eq!(settings, ["[Unit]", "After=gdm.service"]);
+}
+
+#[test]
 fn metainfo_launches_the_desktop_file() {
     let text = read("packaging/io.winrdp.Next.metainfo.xml");
     let document = roxmltree::Document::parse(&text).unwrap();

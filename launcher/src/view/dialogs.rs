@@ -34,17 +34,7 @@ pub(super) fn computer<'a>(t: Tokens, form: &'a ComputerForm) -> Element<'a> {
                 .id(FORM_USERNAME)
                 .on_submit(Message::FormSave)
         ),
-    ]
-    .extend(connection_options(t, form.options, Message::FormConnectionOption))
-    .push(resolution_picker(t, form.options.resolution, Message::FormResolution))
-    .push(check_row(t, "Favourite", form.favourite, Message::FormFavourite))
-    .spacing(7)
-    .padding(Padding {
-        top: 10.0,
-        right: 22.0,
-        bottom: 18.0,
-        left: 22.0,
-    });
+    ];
     if form.saved_password {
         body = body.push(
             row![
@@ -58,6 +48,17 @@ pub(super) fn computer<'a>(t: Tokens, form: &'a ComputerForm) -> Element<'a> {
             .align_y(Vertical::Center),
         );
     }
+    body = body
+        .extend(connection_options(t, form.options, Message::FormConnectionOption))
+        .push(resolution_picker(t, form.options.resolution, Message::FormResolution))
+        .push(check_row(t, "Favourite", form.favourite, Message::FormFavourite))
+        .spacing(7)
+        .padding(Padding {
+            top: 10.0,
+            right: 22.0,
+            bottom: 18.0,
+            left: 22.0,
+        });
     if let Some(error) = &form.error {
         body = body.push(label(error.as_str(), 12.0, t.danger));
     }
@@ -89,13 +90,6 @@ pub(super) fn password<'a>(t: Tokens, form: &'a PasswordForm) -> Element<'a> {
             bottom: 18.0,
             left: 22.0,
         });
-    if form.lookup.is_some() {
-        body = body.push(label(
-            "Checking the keyring. You can also enter a password.",
-            12.0,
-            t.mute,
-        ));
-    }
     if let Some(error) = &form.error {
         body = body.push(label(error.as_str(), 12.0, t.danger));
     }
@@ -115,8 +109,12 @@ pub(super) fn password<'a>(t: Tokens, form: &'a PasswordForm) -> Element<'a> {
             Message::PasswordFullscreen,
         ))
         .push(check_row(t, "Remember this password", form.remember, Message::PasswordRemember))
+        // Changing a sibling before the field replaces its iced widget state
+        // and loses keyboard focus when the lookup finishes or typing starts.
         .push(label(
-            if form.remember {
+            if form.lookup.is_some() {
+                "Checking the keyring. You can also enter a password."
+            } else if form.remember {
                 "Use the Windows account password, not its PIN. It is kept in your system keyring, not in Win RDP's files."
             } else {
                 "Use the Windows account password, not its PIN."

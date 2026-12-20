@@ -2,7 +2,8 @@ use anyhow::Context as _;
 use core::sync::atomic::{AtomicBool, Ordering};
 use ironrdp::client::framebuffer::SharedFramebuffer;
 use ironrdp::client::output_channel::output_channel;
-use ironrdp::client::rdp::{RdpClient, RdpOutputEvent};
+use ironrdp::client::rdp::RdpClient;
+use ironrdp_cfg::PropertySetExt as _;
 use ironrdp_daemon::daemon::{self, Daemon};
 use ironrdp_propertyset::PropertySet;
 use ironrdp_rpc::transport;
@@ -12,7 +13,10 @@ use tokio::sync::mpsc;
 use tracing::debug;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::EventLoop;
-use winrdp_session::app::{App, RpcApp, ViewerEvent};
+use winrdp_session::app::{
+    App, RpcApp, SessionEvent, ViewerEvent, forward_output, report_display_failure, report_runtime_failure,
+    report_startup_failure,
+};
 use winrdp_session::cli::ViewerConfig;
 
 /// Report a failure that happened before there was a session window, then exit.
@@ -21,18 +25,21 @@ use winrdp_session::cli::ViewerConfig;
 /// stops here has to be published rather than returned: otherwise the window
 /// never appears and the launcher can only say the session "closed before the
 /// desktop opened" and point at an empty log.
-fn startup_failed(error: &anyhow::Error) -> ! {
+fn startup_failed(error: &anyhow::Error, report: fn(&anyhow::Error) -> i32) -> ! {
     eprintln!("Error: {error:#}");
-    let code = winrdp_session::app::report_startup_failure(error);
+    let code = report(error);
     proc_exit::Code::from(code).process_exit()
 }
 
 /// `?` for the startup path: publish the failure instead of returning it.
 macro_rules! starting {
     ($result:expr) => {
+        starting!(report_startup_failure, $result)
+    };
+    ($report:ident, $result:expr) => {
         match $result {
             Ok(value) => value,
-            Err(error) => startup_failed(&anyhow::Error::from(error)),
+            Err(error) => startup_failed(&anyhow::Error::from(error), $report),
         }
     };
 }
@@ -46,10 +53,8 @@ fn main() -> anyhow::Result<()> {
         return run_rpc(cli).context("RPC server");
     }
 
-    let dump_rdp = cli.dump_rdp().map(ToOwned::to_owned);
-    let config = starting!(cli.into_config().context("configuration"));
-
-    if let Some(dump_path) = dump_rdp {
+    if let Some(dump_path) = cli.dump_rdp().map(ToOwned::to_owned) {
+        let config = starting!(cli.into_config().context("configuration"));
         // Dump the effective, secret-stripped PropertySet observed from the built configuration.
         let content = ironrdp_rdpfile::write(config.properties());
         std::fs::write(&dump_path, &content).with_context(|| format!("failed to write {}", dump_path.display()))?;
@@ -57,18 +62,46 @@ fn main() -> anyhow::Result<()> {
     }
 
     debug!("Initialize App");
-    let event_loop = starting!(EventLoop::<RdpOutputEvent>::with_user_event().build());
+    let event_loop = starting!(
+        report_display_failure,
+        EventLoop::<SessionEvent>::with_user_event().build()
+    );
     let event_loop_proxy = event_loop.create_proxy();
-    let (output_event_sender, mut output_event_receiver) = output_channel(64);
+    let launcher_pipe = cli.launcher_pipe();
+    let config = starting!(
+        cli.with_local_keyboard(&event_loop)
+            .with_certificate_prompt(event_loop_proxy.clone())
+            .into_config()
+            .context("configuration")
+    );
+    let (output_event_sender, output_event_receiver) = output_channel(64);
     let initial_window_size = PhysicalSize::new(
         u32::from(config.connector().desktop_size.width),
         u32::from(config.connector().desktop_size.height),
     );
 
+    let auto_size = config.properties().desktop_width().ok().flatten().is_none()
+        && config.properties().desktop_height().ok().flatten().is_none();
+    let scale_override = config.properties().desktop_scale_factor().ok().flatten();
+
     #[cfg(windows)]
     let enable_smartcard = config.channels().rdpdr.smartcard;
+    // Only an established session with a fresh server-issued cookie qualifies.
+    // Limit each interruption to one attempt, including if sign-in is refused.
+    let reconnect = !config.remote_guard_mode().is_enabled()
+        && config
+            .properties()
+            .get::<bool>("autoreconnection enabled")
+            .unwrap_or(true)
+        && config.properties().get::<i64>("autoreconnect max retries") != Some(0)
+        && std::env::var_os("WINRDP_AUTO_RECONNECT").is_none_or(|value| value != "0");
     let frame = SharedFramebuffer::new();
-    let client = RdpClient::new(config, output_event_sender).with_shared_framebuffer(frame.clone());
+    let mut client = RdpClient::new(config, output_event_sender)
+        .with_shared_framebuffer(frame.clone())
+        .with_local_resize_fallback();
+    if reconnect {
+        client = client.with_auto_reconnect(1);
+    }
     #[cfg(windows)]
     let client = attach_windows_rdpdr_backend(client, enable_smartcard)?;
     #[cfg(target_os = "linux")]
@@ -76,43 +109,66 @@ fn main() -> anyhow::Result<()> {
     let input_event_sender = client.input_sender();
 
     let mut app = starting!(
+        report_display_failure,
         App::new(&event_loop, &input_event_sender, frame, initial_window_size).context("unable to initialize App")
     );
 
     let rt = starting!(
+        report_runtime_failure,
         runtime::Builder::new_multi_thread()
+            // One remote desktop per process. Keep the channel forwarder and
+            // transport tasks runnable without a worker per CPU per window.
+            .worker_threads(2)
             .enable_all()
             .build()
             .context("unable to create tokio runtime")
     );
 
-    // Forward output events from the library's output channel to winit's `EventLoopProxy`.
-    //
-    // The library is winit-agnostic: it just emits `RdpOutputEvent`s on
-    // `output_channel`'s `OutputEventSender`/`OutputEventReceiver` pair (a plain
-    // `mpsc` channel for correctness-sensitive events, `watch` channels underneath
-    // for high-frequency display state; see `RdpOutputEvent::drop_policy`).
-    // Bridging onto the GUI event loop is the binary's job.
-    let forwarder = rt.spawn(async move {
-        while let Some(event) = output_event_receiver.recv().await {
-            if event_loop_proxy.send_event(event).is_err() {
-                // The event loop is gone; nothing left to forward.
-                break;
+    if launcher_pipe {
+        let window = event_loop_proxy.clone();
+        // No more data is expected. Both an explicit disconnect and the
+        // launcher exiting close the write end. Keep the blocking read
+        // outside Tokio so closing this window first never holds up shutdown.
+        starting!(
+            std::thread::Builder::new()
+                .name("launcher-pipe".into())
+                .spawn(move || {
+                    use std::io::Read as _;
+                    let _ = std::io::stdin().lock().read_exact(&mut [0]);
+                    let _ = window.send_event(SessionEvent::LauncherClosed);
+                })
+                .context("unable to monitor the launcher")
+        );
+    }
+    let stopped = event_loop_proxy.clone();
+    let forwarder = rt.spawn(forward_output(output_event_receiver, move |event| {
+        event_loop_proxy.send_event(event).is_ok()
+    }));
+
+    app.start_on_display(auto_size, scale_override, move |width, height, scale| {
+        debug!("Start RDP thread");
+        let failed = stopped.clone();
+        let result = std::thread::Builder::new().name("rdp-session".into()).spawn(move || {
+            // Never let a dead session leave a frozen window. Allow the final
+            // status to reach winit before dropping the runtime. The client
+            // is consumed here and is never reused after an unwind.
+            let reported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                rt.block_on(async {
+                    client.with_initial_display(width, height, scale).run().await;
+                    tokio::time::timeout(std::time::Duration::from_secs(2), forwarder).await
+                })
+            }));
+            if !matches!(reported, Ok(Ok(Ok(true)))) {
+                let _ = stopped.send_event(SessionEvent::EngineStopped);
             }
+        });
+        if result.is_err() {
+            let _ = failed.send_event(SessionEvent::EngineStopped);
         }
     });
 
-    debug!("Start RDP thread");
-    std::thread::spawn(move || {
-        rt.block_on(client.run());
-        // `run()` consumed the client, so the output sender is gone and the forwarder
-        // drains what is left and exits. Dropping the runtime first would cancel it and
-        // lose the final `Terminated` event, leaving the window open with a dead session.
-        let _ = rt.block_on(forwarder);
-    });
-
     debug!("Run App");
-    event_loop.run_app(&mut app)?;
+    starting!(report_display_failure, event_loop.run_app(&mut app));
 
     // A refused or dropped session exits non-zero; the launcher reads the reason
     // from the status file the window wrote before it closed.
@@ -222,8 +278,6 @@ fn attach_linux_rdpdr_backend(client: RdpClient) -> RdpClient {
 }
 
 fn setup_logging(log_file: Option<&str>) -> anyhow::Result<()> {
-    use std::fs::OpenOptions;
-
     use tracing::metadata::LevelFilter;
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::prelude::*;
@@ -234,14 +288,12 @@ fn setup_logging(log_file: Option<&str>) -> anyhow::Result<()> {
         .from_env_lossy();
 
     if let Some(log_file) = log_file {
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_file)
+        let managed = std::env::var_os("WINRDP_ROTATE_LOG").is_some_and(|value| value == "1");
+        let file = winrdp_session::logging::SessionLog::open(std::path::Path::new(log_file), managed)
             .with_context(|| format!("couldn't open {log_file}"))?;
         let fmt_layer = tracing_subscriber::fmt::layer()
             .with_ansi(false)
-            .with_writer(file)
+            .with_writer(std::sync::Mutex::new(file))
             .compact();
         tracing_subscriber::registry()
             .with(env_filter)

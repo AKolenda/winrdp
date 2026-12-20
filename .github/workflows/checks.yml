@@ -68,15 +68,19 @@ jobs:
         run: |
           cargo xtask check fmt -v
           cargo xtask check lints -v
-      - name: Test protocol, framebuffer, transport and printer behavior
+          cargo clippy --locked -p ironrdp-rdpsnd-native --features capture --all-targets -- -D warnings
+      - name: Test protocol, graphics, transport, audio and printer behavior
         run: |
+          # Testing alongside the session crates enables std through feature unification.
+          cargo test --locked -p ironrdp-rdpeudp --no-default-features --lib
           cargo test --locked \
             -p ironrdp-testsuite-core \
             -p ironrdp-testsuite-extra \
             -p ironrdp-rdpeudp \
             -p ironrdp-rdpdr-native
-          # The fork disables automatic lib-test discovery for this crate. Upstream never runs
-          # these lib tests, and two of its RDPDR announce tests fail on upstream master too.
-          cargo test --locked -p ironrdp-client --features rustls,all --lib -- \
-            --skip rdp::tests::rdpdr_announces_the_factory_device_metadata \
-            --skip rdp::tests::printer_only_rdpdr_product_attaches_the_channel
+          cargo test --locked -p ironrdp-graphics -p ironrdp-egfx -p ironrdp-pdu --lib
+          cargo test --locked -p ironrdp-rdpsnd-native --features capture --lib
+          cargo test --locked -p ironrdp-rdpeudp-tokio --features rustls-aws-lc-rs
+          cargo test --locked -p ironrdp-session --lib
+          # The client crate disables automatic lib-test discovery.
+          cargo test --locked -p ironrdp-client --features rustls,all --lib

@@ -80,6 +80,9 @@ impl Backend for Shared {
     fn load(&mut self) -> Result<Library, String> {
         self.demo.borrow_mut().load()
     }
+    fn record_connection(&mut self, account: &Credentials) -> Result<Library, String> {
+        self.demo.borrow_mut().record_connection(account)
+    }
     fn save_profile(&mut self, profile: Profile) -> Result<(Library, String), String> {
         if let Some(error) = &self.errors.borrow().save_profile {
             return Err(error.clone());
@@ -98,17 +101,23 @@ impl Backend for Shared {
         }
         self.demo.borrow_mut().save_preferences(preferences)
     }
-    fn launch(&mut self, profile: &Profile, password: &str, fullscreen: bool) -> Result<String, String> {
-        self.demo.borrow_mut().launch(profile, password, fullscreen)
+    fn launch(
+        &mut self,
+        profile: &Profile,
+        password: &str,
+        fullscreen: bool,
+        audio: &crate::audio::Settings,
+    ) -> Result<String, String> {
+        self.demo.borrow_mut().launch(profile, password, fullscreen, audio)
     }
     fn poll(&mut self) -> Status {
         self.demo.borrow_mut().poll()
     }
-    fn kill(&mut self, session: &str) {
-        self.demo.borrow_mut().kill(session);
+    fn disconnect(&mut self, session: &str) {
+        self.demo.borrow_mut().disconnect(session);
     }
-    fn kill_all(&mut self) {
-        self.demo.borrow_mut().kill_all();
+    fn disconnect_all(&mut self) {
+        self.demo.borrow_mut().disconnect_all();
     }
     fn saved_password(&mut self, credentials: &Credentials) -> CredentialFuture<Option<zeroize::Zeroizing<String>>> {
         if let Some(pending) = self.errors.borrow_mut().pending_password.take() {
@@ -588,6 +597,45 @@ fn cancelling_the_computer_dialog_saves_nothing() {
 }
 
 #[test]
+fn adding_a_microphone_requires_a_fresh_choice_to_share_all_devices() {
+    let mut launcher = Launcher::simple();
+    let _ = launcher.click("Show options");
+    let _ = launcher.click("Let Windows use any speaker");
+    assert!(launcher.app.options.multiple_audio_devices);
+    assert!(!launcher.app.options.microphone);
+    let _ = launcher.click("Microphone");
+    assert!(launcher.app.options.microphone);
+    assert!(!launcher.app.options.multiple_audio_devices);
+    let _ = launcher.click("Play remote audio here");
+    let _ = launcher.click("Let Windows use any microphone");
+    launcher.enter(COMPUTER_BOX, "192.0.2.30");
+    assert!(launcher.computer_form().options.multiple_audio_devices);
+    launcher.type_into(FORM_USERNAME, "alex");
+    let _ = launcher.click("Save");
+    let saved = launcher.saved("192.0.2.30");
+    assert!(saved.multiple_audio_devices && saved.microphone && !saved.audio);
+    assert!(!launcher.saved("Lab").multiple_audio_devices);
+}
+
+#[test]
+fn the_editor_requires_a_new_choice_when_adding_speakers_to_microphones() {
+    let mut launcher = Launcher::browse();
+    launcher.edit_in_browse("Office PC");
+    let _ = launcher.click("Play remote audio here");
+    assert!(!launcher.shows("Let Windows use any speaker"));
+    let _ = launcher.click("Send my microphone to the remote computer");
+    let _ = launcher.click("Let Windows use any microphone");
+    assert!(launcher.computer_form().options.multiple_audio_devices);
+    let _ = launcher.click("Play remote audio here");
+    assert!(!launcher.computer_form().options.multiple_audio_devices);
+    let _ = launcher.click("Let Windows use any speaker or microphone");
+    let _ = launcher.click("Save");
+    let saved = launcher.saved("Office PC");
+    assert!(saved.multiple_audio_devices && saved.audio && saved.microphone);
+    assert!(!launcher.saved("Lab").multiple_audio_devices);
+}
+
+#[test]
 fn unticked_options_carry_into_the_new_computer_and_are_saved() {
     let mut launcher = Launcher::simple();
     let _ = launcher.click("Show options");
@@ -709,6 +757,64 @@ fn a_connected_session_stamps_last_opened_and_shows_its_transport() {
 }
 
 #[test]
+fn a_connection_finishing_in_another_window_only_updates_last_opened() {
+    let mut launcher = Launcher::simple();
+    let session = launcher.connect("Office PC", "test-only");
+    let mut other = launcher.saved("Office PC");
+    other.name = "Renamed PC".into();
+    other.microphone = !other.microphone;
+    launcher.demo.borrow_mut().library.upsert(other.clone()).unwrap();
+    launcher.answer(&session);
+    let latest = launcher.saved("Renamed PC");
+    assert!(parse_iso(&latest.last_connected).is_some());
+    other.last_connected = latest.last_connected.clone();
+    assert_eq!(latest, other);
+}
+
+#[test]
+fn delayed_sign_in_does_not_restore_a_deleted_computer_or_update_a_new_account() {
+    for removed in [true, false] {
+        let mut launcher = Launcher::simple();
+        let session = launcher.connect_remembering("Office PC", "test-only");
+        let mut profile = launcher.saved("Office PC");
+        let original = Credentials::from(&profile);
+        if removed {
+            launcher.demo.borrow_mut().library.remove(&profile.id);
+        } else {
+            profile.username = "replacement".into();
+            launcher.demo.borrow_mut().library.upsert(profile.clone()).unwrap();
+        }
+        launcher.answer(&session);
+        let demo = launcher.demo.borrow();
+        assert_eq!(demo.library.get(&profile.id), (!removed).then_some(&profile));
+        assert!(!demo.passwords.contains_key(&original));
+        assert!(!demo.passwords.contains_key(&Credentials::from(&profile)));
+    }
+}
+
+#[test]
+fn a_server_disconnect_explains_the_end_without_prompting_for_another_password() {
+    let mut launcher = Launcher::simple();
+    let session = launcher.connect("Office PC", "test-only");
+    launcher.answer(&session);
+    launcher.report(Status {
+        ended: vec![Ended {
+            session,
+            code: Some(0),
+            report: Some(Report {
+                state: "ended".into(),
+                message: "Windows ended the remote session.".into(),
+                ..Report::default()
+            }),
+        }],
+        ..Status::default()
+    });
+    assert!(launcher.shows("Office PC: Windows ended the remote session."));
+    assert!(launcher.app.password_dialog().is_none());
+    assert!(launcher.app.sessions.is_empty());
+}
+
+#[test]
 fn a_refused_sign_in_reopens_the_password_dialog_saying_why_with_an_empty_field() {
     let mut launcher = Launcher::simple();
     let session = launcher.connect("Office PC", "wrong password");
@@ -803,8 +909,9 @@ impl Launcher {
 fn a_remembered_password_connects_the_next_time_without_asking() {
     let mut launcher = Launcher::simple();
     let session = launcher.connect_remembering("Office PC", "dummy-test-only");
-    assert_eq!(launcher.remembered("Office PC").as_deref(), Some("dummy-test-only"));
+    assert_eq!(launcher.remembered("Office PC"), None);
     launcher.answer(&session);
+    assert_eq!(launcher.remembered("Office PC").as_deref(), Some("dummy-test-only"));
     launcher.close_cleanly(&session);
 
     let _ = launcher.click("Connect");
@@ -821,7 +928,7 @@ fn a_password_is_only_remembered_when_asked() {
 }
 
 #[test]
-fn a_refused_remembered_password_is_forgotten_and_asked_for_again() {
+fn a_refused_remembered_password_is_preserved_until_a_replacement_works() {
     let mut launcher = Launcher::simple();
     launcher.remember("Office PC", "outdated");
     let _ = launcher.click("Office PC");
@@ -836,19 +943,64 @@ fn a_refused_remembered_password_is_forgotten_and_asked_for_again() {
 
     launcher.refuse(&session);
 
-    assert_eq!(launcher.remembered("Office PC"), None);
+    assert_eq!(launcher.remembered("Office PC").as_deref(), Some("outdated"));
     assert!(launcher.shows(REFUSED));
     assert!(
         launcher.app.password_dialog().is_some_and(|f| f.remember),
         "Remember stays ticked so the new password replaces the old one"
     );
+    launcher.type_into(PASSWORD, "replacement");
+    let _ = launcher.click("Connect");
+    let replacement = launcher.app.sessions.last().unwrap().id.clone();
+    assert_eq!(launcher.remembered("Office PC").as_deref(), Some("outdated"));
+    launcher.answer(&replacement);
+    assert_eq!(launcher.remembered("Office PC").as_deref(), Some("replacement"));
+    launcher.close_cleanly(&replacement);
+    let _ = launcher.click("Connect");
+    assert!(launcher.app.password_dialog().is_none());
+}
+
+#[test]
+fn cancelling_a_refusal_does_not_repeat_the_automatic_attempt() {
+    let mut launcher = Launcher::simple();
+    launcher.remember("Office PC", "previous");
+    let _ = launcher.click("Office PC");
+    let _ = launcher.click("Connect");
+    let session = launcher.app.sessions.last().unwrap().id.clone();
+    launcher.refuse(&session);
+    let _ = launcher.click("Cancel");
+    let _ = launcher.click("Connect");
+    assert!(launcher.app.password_dialog().is_some_and(|form| form.lookup.is_none()));
+    assert_eq!(launcher.demo.borrow().launches.len(), 1);
+    assert_eq!(launcher.remembered("Office PC").as_deref(), Some("previous"));
+}
+
+#[test]
+fn a_failed_attempt_never_replaces_an_existing_keyring_entry() {
+    let mut launcher = Launcher::simple();
+    let session = launcher.connect_remembering("Office PC", "unconfirmed");
+    launcher.remember("Office PC", "existing");
+    launcher.refuse(&session);
+    assert_eq!(launcher.remembered("Office PC").as_deref(), Some("existing"));
+}
+
+#[test]
+fn a_pending_save_does_not_follow_an_edited_profile() {
+    let mut launcher = Launcher::simple();
+    let session = launcher.connect_remembering("Office PC", "unconfirmed");
+    let mut edited = launcher.saved("Office PC");
+    edited.address = "192.0.2.202".into();
+    launcher.app.library.upsert(edited).unwrap();
+    launcher.answer(&session);
+    assert!(launcher.demo.borrow().passwords.is_empty());
 }
 
 #[test]
 fn a_failed_keyring_save_still_connects_and_says_so() {
     let mut launcher = Launcher::simple();
     launcher.backend_errors.borrow_mut().save_password = Some("The keyring did not answer.".into());
-    let _ = launcher.connect_remembering("Office PC", "dummy-test-only");
+    let session = launcher.connect_remembering("Office PC", "dummy-test-only");
+    launcher.answer(&session);
     assert_eq!(launcher.demo.borrow().launches.len(), 1);
     assert!(launcher.shows("The password was not remembered. The keyring did not answer."));
 }
@@ -983,6 +1135,41 @@ fn a_failed_forget_never_reuses_the_old_secret_after_retargeting_or_restart() {
         );
         assert!(reopened.app.password_dialog().is_some());
     }
+}
+
+#[test]
+fn finishing_an_empty_keyring_lookup_keeps_the_password_field_focused() {
+    use iced_test::core::{clipboard, widget::operation::focusable};
+    use iced_test::runtime::{UserInterface, user_interface};
+
+    let mut launcher = Launcher::simple();
+    let id = launcher.saved("Office PC").id;
+    let lookup = launcher.app.update(Message::RowPressed(id));
+    assert!(launcher.app.password_dialog().unwrap().lookup.is_some());
+    let size = WINDOW_SIZE;
+    let mut renderer = iced::Renderer::new(style::ui_font(), 13.into());
+    // Keep the actual widget tree between renders. Building a fresh simulator
+    // and clicking the field for every keystroke would mask a focus loss.
+    let mut ui = UserInterface::build(
+        view::view(&launcher.app),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    ui.operate(&renderer, &mut focusable::focus(Id::new(PASSWORD)));
+    let cache = ui.into_cache();
+    launcher.finish_credentials(lookup);
+    assert!(launcher.app.password_dialog().unwrap().lookup.is_none());
+    let mut ui = UserInterface::build(view::view(&launcher.app), size, cache, &mut renderer);
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        &iced_test::simulator::typewrite("x").collect::<Vec<_>>(),
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    assert!(matches!(messages.as_slice(), [Message::PasswordInput(value)] if value.as_str() == "x"));
 }
 
 #[test]
@@ -1470,4 +1657,128 @@ impl Launcher {
         writer.finish().expect("a finished PNG");
         png
     }
+}
+
+#[test]
+fn quick_connect_offers_sharing_without_starting_it() {
+    for layout in [Layout::Simple, Layout::Full] {
+        let mut demo = Demo::default();
+        demo.library.preferences.layout = layout;
+        let mut launcher = Launcher::open(demo);
+        launcher.click("Share this PC");
+        assert!(launcher.app.host.busy);
+        assert!(!launcher.app.audio_busy);
+        launcher.update(Message::HostLoaded(crate::host::Status {
+            available: true,
+            supports_login: true,
+            ..Default::default()
+        }));
+        assert!(launcher.shows("Share this desktop"));
+        assert!(launcher.shows("Remote Login"));
+        assert!(launcher.shows("Turn on"));
+        assert!(!launcher.shows("Show sign-in"));
+        assert!(!launcher.app.host.busy);
+        launcher.click("Turn on");
+        assert!(launcher.app.host.busy);
+        assert!(launcher.app.host.pass.is_empty());
+        assert!(launcher.app.sessions.is_empty());
+        launcher.press(Named::Escape);
+        assert!(launcher.app.dialogs.is_empty());
+    }
+}
+
+#[test]
+fn zorin_shares_the_signed_in_screen_and_offers_a_way_back_from_an_existing_virtual_monitor() {
+    use crate::host::{Listener, Mode, Status, Target};
+    let mut launcher = Launcher::simple();
+    launcher.click("Share this PC");
+    let mut status = Status {
+        available: true,
+        mirror_only: true,
+        extend: true,
+        credentials: true,
+        supports_login: true,
+        address: Some([192, 168, 2, 20].into()),
+        ..Default::default()
+    };
+    launcher.update(Message::HostLoaded(status.clone()));
+    assert!(!launcher.shows("Virtual screen"));
+    assert_eq!(launcher.app.host.mode, Some(Mode::Mirror));
+    launcher.update(Message::HostMode(Mode::Extend));
+    assert_eq!(launcher.app.host.mode, Some(Mode::Mirror));
+    status.sharing = true;
+    let listener = |port| {
+        Some(Listener {
+            port,
+            fingerprint: "demo".into(),
+            view_only: false,
+        })
+    };
+    status.desktop = listener(3390);
+    status.login = listener(3389);
+    assert_eq!(status.endpoint(Target::Desktop), None);
+    assert_eq!(status.endpoint(Target::Login).as_deref(), Some("192.168.2.20"));
+    launcher.update(Message::HostLoaded(status.clone()));
+    assert!(launcher.shows("Switch to mirroring"));
+    assert!(!launcher.shows("192.168.2.20:3390"));
+    launcher.click("Switch to mirroring");
+    assert!(launcher.app.host.busy);
+    status.extend = false;
+    launcher.update(Message::HostConfigured(Ok(status)));
+    assert!(!launcher.shows("Switch to mirroring"));
+    assert!(launcher.shows("192.168.2.20:3390"));
+    assert!(launcher.shows("Allow remote control"));
+}
+
+#[test]
+fn a_shortcut_uses_the_negotiated_address_for_each_service() {
+    use crate::host::{Listener, Status, Target};
+    let mut launcher = Launcher::simple();
+    launcher.click("Share this PC");
+    let listener = |port| {
+        Some(Listener {
+            port,
+            fingerprint: "demo".into(),
+            view_only: false,
+        })
+    };
+    launcher.update(Message::HostLoaded(Status {
+        available: true,
+        mirror_only: true,
+        credentials: true,
+        sharing: true,
+        desktop: listener(3390),
+        supports_login: true,
+        login: listener(3389),
+        address: Some([192, 168, 2, 20].into()),
+        ..Default::default()
+    }));
+    assert!(launcher.shows("192.168.2.20:3390"));
+    assert!(launcher.shows("192.168.2.20"));
+    launcher.click("Request a microphone in the next .rdp file");
+    assert!(launcher.app.host.shortcut_microphone);
+    for (index, expected) in [Target::Desktop, Target::Login].into_iter().enumerate() {
+        let messages = launcher.act(|ui| {
+            let buttons: Vec<_> = texts(ui)
+                .into_iter()
+                .filter_map(|(text, bounds)| (text == "Save .rdp").then_some(bounds))
+                .collect();
+            assert_eq!(buttons.len(), 2);
+            let desktop = buttons[0].expect("the desktop shortcut is visible");
+            let login = buttons[1].expect("the Remote Login shortcut is visible");
+            assert!(
+                login.height + 0.5 >= desktop.height,
+                "the footer must not clip the sign-in shortcut"
+            );
+            press(ui, [desktop, login][index].center());
+        });
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::HostSaveShortcut(target) if *target == expected)),
+            "the {expected:?} shortcut must be reachable in the default sharing dialog"
+        );
+        assert!(!launcher.app.host.shortcut_microphone);
+    }
+    assert!(!launcher.app.host.busy);
 }

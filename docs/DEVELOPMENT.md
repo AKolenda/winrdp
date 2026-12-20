@@ -14,6 +14,13 @@ Release metadata, dependency notices and the website have separate checks:
 `cargo xtask check-release`, `cargo xtask notices --check`, and `cargo xtask website`.
 These also run in CI. See [BUILDING.md](../BUILDING.md) for system dependencies.
 
+The draft release workflow installs the package on each supported distribution.
+It checks the X11 dependencies before installing any test tools, then opens the
+launcher and the session on an isolated Xvfb display. The session uses a private
+local RPC socket, so the check needs no Windows account. Both tests wait for
+a visible window belonging to the launched process. A version check exits
+before the desktop libraries load.
+
 ## Responsibilities
 
 | Area | Responsibility |
@@ -22,15 +29,22 @@ These also run in CI. See [BUILDING.md](../BUILDING.md) for system dependencies.
 | `launcher/src/app/model.rs` | Dialog state, messages and shared connection options. |
 | `launcher/src/app/computers.rs` | Selecting, editing and saving computers. |
 | `launcher/src/app/connections.rs` | Starting sessions and applying their status updates. |
+| `launcher/src/app/hosting.rs` | GNOME service changes, temporary sign-in display and shortcut requests. |
+| `launcher/src/host.rs` and `launcher/src/host/` | Service discovery, GNOME settings, credentials, certificates and Windows shortcut files. |
 | `launcher/src/view/` | Simple and full layouts, dialogs, settings and shared controls. |
 | `launcher/src/backend.rs` | Filesystem/process boundary and the in-memory test backend. |
+| `launcher/src/audio.rs` | Local device discovery, saved device IDs and playback buffer options. |
 | `launcher/src/library.rs` | Persisted profiles, validation and atomic library writes. |
 | `session/src/app.rs` | Native window events and presentation orchestration. |
+| `session/src/certificate.rs` | Certificate questions, endpoint-specific exceptions and change confirmation. |
 | `session/src/damage.rs` | Clipped rectangles, buffer-age history and pixel copies. |
 | `session/src/drawing.rs` | Shared software drawing and text primitives. |
 | `session/src/input.rs` | Bounded input delivery, backpressure and releasing held keys/buttons. |
+| `session/src/locks.rs` | X11 keyboard indicator state on connect and focus changes. |
+| `session/src/resize.rs` | Resize timing, suppression of intermediate layouts and preview expiry. |
 | `session/src/status.rs` | Session reports and connection-error classification. |
 | `session/src/keymap.rs` | Physical-key to RDP scan-code mapping. |
+| `session/src/keyboard_layout.rs` and `session/src/keyboard_layout/` | Connection-time XKB layout selection on X11 and Wayland. |
 | `xtask/src/` | Build, package, source checks, branding and website commands. |
 | `xtask/src/notices/` | Dependency graph resolution and upstream notice retrieval. |
 
@@ -49,7 +63,30 @@ profile identifier, destination and account; an edited destination must never re
 the old account's secret, even if deleting it fails. Ignore stale lookup results
 after the user types, cancels, edits or removes the target profile. Serialize host
 sharing operations as well: a mode change must not restart sharing while a disable
-request is pending. Sharing passwords travel over stdin, never process arguments.
+request is pending.
+
+Opening a settings page reads status without starting the system listener or
+requesting administrative access. The logged-in user's desktop and system
+Remote Login have independent sign-ins, identities and listeners. Read their
+live ports before offering shortcuts. On GNOME 46, use the same D-Bus settings
+interface as GNOME Settings. On Debian 12, use the desktop keyring for new
+credentials. On Debian 13, pass user-service passwords on standard input and
+use the separate configuration service for Remote Login. Keep passwords out of
+arguments, debug output, shortcut files and clipboard actions. A locked or
+ambiguous keyring cannot be treated as an empty profile.
+
+Check sharing changes on disposable graphical desktops. Exercise an existing
+view-only profile as well as fresh setup. Test both services together through
+sign-out and restart. After each disconnect confirm that the signed-in session
+survived and the same listener can accept another connection.
+
+The launcher supplies the session password over a pipe closed after the last
+byte. Do not trim intentional whitespace. The session flag `--no-tls` disables
+the legacy TLS-only RDP negotiation option. NLA still uses TLS. The launcher
+also passes `--certificate-store` to enable platform checks and remember
+explicitly accepted exceptions. Standalone sessions can opt into this same
+configuration using `--password-stdin --no-tls --certificate-store <directory>`.
+Use a separate directory for tests.
 
 ## Rendering contract
 
@@ -62,6 +99,17 @@ only while inspecting frame state and copying pixels; release it before drawing
 overlays, scaling or presenting. Scaled presentation keeps a private source copy
 and refreshes its dirty pixels under the lock. Compositor waits and software
 filtering must not block the protocol thread.
+
+On X11, drain pending input and redraws before presenting accumulated frame
+damage once at the end of the event cycle. A window expose takes priority
+and presents the full buffer. Wayland waits for the compositor frame callback.
+Frame callbacks can arrive while the compositor still owns the previous
+shared-memory buffers. On a Wayland size change, alternate two softbuffer
+pools on the same native window. Clear the damage history on each switch
+and retire the spare after 150 ms without a size change. During continuous
+resizing, measure input latency as well as the time to display each layout.
+Visibility changes preserve the current frame and pause remote output where
+supported. The first visible draw restores the whole surface.
 
 Damage history tracks both buffer age and desktop/window dimensions. Resizing,
 unknown buffer contents and expired history require a full copy. Overlay damage
@@ -96,6 +144,10 @@ and CI checks. Read its `AGENTS.md`, `ARCHITECTURE.md` and `STYLE.md` before edi
 Run its relevant tests and `cargo xtask check lints -v` from the submodule.
 The application's engine CI job checks this exact pinned revision with fork-wide
 formatting and Clippy, then runs the core, extra, UDP and printer test suites.
+The standalone UDP check uses `cargo test --locked -p ironrdp-rdpeudp
+--no-default-features --lib` so other crates cannot enable `std` for it.
+It also runs the standalone graphics, session, audio capture and Tokio UDP tests.
+The capture conversion tests use generated samples and require no audio hardware.
 It explicitly runs `cargo test -p ironrdp-client --features rustls,all --lib
 --locked` as well, since that crate disables automatic library-test discovery.
 

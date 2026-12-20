@@ -24,8 +24,8 @@ their assets and these notices.
 
 Rust normal/build dependency inventory for Linux x86_64 is recorded in
 [rust-dependency-notices.json](rust-dependency-notices.json). Exact registry archive
-checksums and source URLs are included. All 529 packages have collected upstream
-license/notice text under `licenses/rust/`. Twenty crates ship no licence file inside
+checksums and source URLs are included. All 563 packages have collected upstream
+license/notice text under `licenses/rust/`. Nineteen crates ship no licence file inside
 their crates.io archive; their texts were taken verbatim from the crate's own upstream
 repository, pinned to the commit recorded in the archive's `.cargo_vcs_info.json`, and each
 such package records that provenance under `notice_source`. Four crates needed an
