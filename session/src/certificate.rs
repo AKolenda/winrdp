@@ -297,8 +297,13 @@ impl Dialog {
         line("Check the fingerprint with your admin.", 16., 21, INK, false);
         let mut digest = |name, hash: &str| {
             line(name, 14., 28, MUTED, false);
-            for row in hash.as_bytes().chunks_exact(32) {
-                let groups = row.chunks_exact(8).map(String::from_utf8_lossy).collect::<Vec<_>>();
+            for row in hash.as_bytes().as_chunks::<32>().0 {
+                let groups = row
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|group| String::from_utf8_lossy(group))
+                    .collect::<Vec<_>>();
                 line(&groups.join(" "), 16., 21, INK, true);
             }
         };
