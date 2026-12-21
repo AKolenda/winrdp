@@ -19,10 +19,22 @@ fn corner(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
 }
 
+// The pixel `sample_pointer` in damage.rs picks, so a click lands on what is shown.
+fn sample_axis(value: u32, remote: u32, pixels: u32) -> u32 {
+    if 1u < pixels && pixels < remote {
+        let span = pixels - 1u;
+        return (value * (remote - 1u) + span / 2u) / span;
+    }
+    return value * remote / pixels;
+}
+
 fn nearest(position: vec2<f32>) -> vec4<f32> {
-    let size = vec2<f32>(textureDimensions(picture));
-    let at = (position - quad.area.xy) / quad.area.zw * size;
-    return textureLoad(picture, vec2<i32>(clamp(at, vec2<f32>(0.0), size - 1.0)), 0);
+    let size = textureDimensions(picture);
+    let area = vec2<u32>(quad.area.zw);
+    let at = min(vec2<u32>(position - quad.area.xy), area - 1u);
+    let column = sample_axis(at.x, size.x, area.x);
+    let row = sample_axis(at.y, size.y, area.y);
+    return textureLoad(picture, vec2<u32>(column, row), 0);
 }
 
 @fragment

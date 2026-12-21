@@ -631,7 +631,7 @@ impl RpcApp {
     /// allows (see [`damage::History`]). During a resize the old frame is fitted to the
     /// new window until the remote pixels arrive or the preview expires.
     fn present_frame(&mut self, present: Present) -> Result<(), softbuffer::SoftBufferError> {
-        if self.present_on_gpu(present) {
+        if self.present_on_gpu(present)? {
             return Ok(());
         }
         let Some((window, surface)) = self.window.as_mut() else {
@@ -781,7 +781,45 @@ impl RpcApp {
     ///
     /// Software drawing covers the connection attempt. The GPU takes over at the first
     /// desktop frame after it is ready, and gives the window back for good if it fails.
-    fn present_on_gpu(&mut self, present: Present) -> bool {
+    fn present_on_gpu(&mut self, present: Present) -> Result<bool, softbuffer::SoftBufferError> {
+        let desktop = {
+            let frame = self.frame.lock();
+            (frame.width(), frame.height())
+        };
+        if self
+            .gpu
+            .as_ref()
+            .is_some_and(|gpu| !gpu.usable(self.window_size, desktop))
+        {
+            self.leave_gpu()?;
+            return Ok(false);
+        }
+        if !self.draw_on_gpu(present) {
+            return Ok(false);
+        }
+        if self.gpu.as_ref().is_some_and(gpu::Presenter::failed) {
+            // Software has to draw this frame, not the next: Wayland sends no callback for a
+            // frame that was never presented, so waiting for one would freeze the window.
+            self.leave_gpu()?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn leave_gpu(&mut self) -> Result<(), softbuffer::SoftBufferError> {
+        warn!("Drawing the window in software from now on");
+        self.history = damage::History::default();
+        let released = self.gpu.take().is_none_or(gpu::Presenter::retire);
+        if !released && self.frames.wayland {
+            return Err(softbuffer::SoftBufferError::PlatformError(
+                Some("the GPU was lost while it was drawing the window".to_owned()),
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    fn draw_on_gpu(&mut self, present: Present) -> bool {
         let Some((window, surface)) = self.window.as_mut() else {
             return false;
         };
@@ -800,11 +838,6 @@ impl RpcApp {
                 return false;
             };
             (self.gpu_startup, self.gpu) = startup.finish(window, desktop);
-        }
-        if self.gpu.as_ref().is_some_and(|gpu| !gpu.usable(size, desktop)) {
-            warn!("Drawing the window in software from now on");
-            self.gpu = None;
-            self.history = damage::History::default();
         }
         let Some(gpu) = &mut self.gpu else {
             return false;

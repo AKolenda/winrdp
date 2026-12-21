@@ -8,6 +8,7 @@
 //! session connects, software drawing covers the window until then, and any failure hands
 //! the window back to it.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -20,6 +21,9 @@ use crate::damage::Rect;
 
 const SHADER: &str = include_str!("gpu.wgsl");
 const PIXEL: u32 = 4;
+/// Consecutive waits for a buffer that may time out before software takes over.
+/// Each one holds up the event loop for a second.
+const MAX_TIMEOUTS: u8 = 2;
 /// Bytes of the shader's `Quad`: two `vec4<f32>`.
 const QUAD_SIZE: usize = 32;
 
@@ -235,6 +239,8 @@ pub struct Presenter {
     overlay_pipeline: wgpu::RenderPipeline,
     desktop: Option<Quad>,
     overlays: Vec<Quad>,
+    /// Draws in a row that got no buffer in time.
+    timeouts: u8,
 }
 
 impl Presenter {
@@ -362,16 +368,32 @@ impl Presenter {
             overlay_pipeline,
             desktop: None,
             overlays: Vec::new(),
+            timeouts: 0,
         };
         (presenter.fits(size) && presenter.fits(PhysicalSize::new(desktop.0.into(), desktop.1.into())))
             .then_some(presenter)
     }
 
-    /// Whether the driver reported a failure, or cannot hold a picture of this size.
+    /// Gives the window back to software drawing, or returns `false` when it could not be released.
+    ///
+    /// When the device is lost between acquiring a frame and presenting it, wgpu keeps the frame
+    /// and panics on destroying the surface it belongs to. On Wayland that leaves the window tied
+    /// to the GPU's synchronization, and the compositor disconnects whoever else draws into it.
+    // UNTESTED: that unwinding out of wgpu's destructor does not panic again, which would abort.
+    // Repeat the check when updating wgpu: destroy the device right before `frame.present()`.
+    // X11 has to go on in software, and Wayland to end with a display failure.
+    #[must_use]
+    pub fn retire(self) -> bool {
+        std::panic::catch_unwind(AssertUnwindSafe(|| drop(self))).is_ok()
+    }
+
+    pub fn failed(&self) -> bool {
+        self.device.failed.load(Ordering::Relaxed)
+    }
+
+    /// Whether the driver works, and can hold pictures of these sizes.
     pub fn usable(&self, window: PhysicalSize<u32>, desktop: (u16, u16)) -> bool {
-        !self.device.failed.load(Ordering::Relaxed)
-            && self.fits(window)
-            && self.fits(PhysicalSize::new(desktop.0.into(), desktop.1.into()))
+        !self.failed() && self.fits(window) && self.fits(PhysicalSize::new(desktop.0.into(), desktop.1.into()))
     }
 
     fn fits(&self, size: PhysicalSize<u32>) -> bool {
@@ -418,6 +440,12 @@ impl Presenter {
         picture: Option<Picture>,
         overlays: &[Overlay],
     ) -> bool {
+        // Submitting the uploads first finds a device lost since the last frame while there is no
+        // acquired frame to give back, and frees their staging memory if none can be acquired.
+        self.device.queue.submit([]);
+        if self.failed() {
+            return false;
+        }
         if (self.config.width, self.config.height) != (size.width, size.height) {
             self.config.width = size.width;
             self.config.height = size.height;
@@ -425,7 +453,14 @@ impl Presenter {
         }
         let frame = match self.surface.get_current_texture() {
             Ok(frame) => frame,
-            Err(wgpu::SurfaceError::Timeout) => return false,
+            Err(wgpu::SurfaceError::Timeout) => {
+                self.timeouts += 1;
+                if MAX_TIMEOUTS <= self.timeouts {
+                    warn!("The window system keeps the GPU waiting for a buffer");
+                    self.device.failed.store(true, Ordering::Relaxed);
+                }
+                return false;
+            }
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
                 self.surface.configure(&self.device.device, &self.config);
                 match self.surface.get_current_texture() {
@@ -443,6 +478,8 @@ impl Presenter {
                 return false;
             }
         };
+
+        self.timeouts = 0;
 
         for (index, overlay) in overlays.iter().enumerate() {
             let extent = PhysicalSize::new(overlay.rect.width, overlay.rect.height);
@@ -508,7 +545,13 @@ impl Presenter {
         }
         self.device.queue.submit([encoder.finish()]);
         window.pre_present_notify();
-        frame.present();
+        // wgpu reports a device lost since the frame was acquired only by panicking, both here
+        // and when the frame is dropped instead. Nothing it leaves behind is used again.
+        if std::panic::catch_unwind(AssertUnwindSafe(|| frame.present())).is_err() {
+            warn!("The GPU was lost while presenting the window");
+            self.device.failed.store(true, Ordering::Relaxed);
+            return false;
+        }
         true
     }
 
