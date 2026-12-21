@@ -19,8 +19,8 @@ git submodule update --init --recursive
 ```
 
 The fork lives on the
-[`winrdp-performance-2026-12-15` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/winrdp-performance-2026-12-15).
-The pinned [fork revision `eb6b95e0`](https://github.com/AKolenda/ironrdp-winrdp/commit/eb6b95e0d6db6ea4eb6e7df16323d56c87272ca5)
+[`feat/linux-h264-decoding` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/feat/linux-h264-decoding).
+The pinned [fork revision `512142c8`](https://github.com/AKolenda/ironrdp-winrdp/commit/512142c86fa7a07a8eb41a6e789a519b32b95f93)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
 Use the committed submodule revision for reproducible builds.
@@ -44,8 +44,10 @@ requests sudo only to install packages.
 Everything is Rust: there is no C or C++ engine and no Qt or FreeRDP to install.
 The launcher is a native window and no longer needs GTK or WebKitGTK. The helper
 installs the ALSA and zlib development packages the executables link, the
-Wayland, X11 and xkbcommon libraries both windows open at run time, and CMake, which
-a Rust audio crate uses to build the Opus codec it bundles. Keep the committed
+Wayland, X11 and xkbcommon libraries both windows open at run time, CMake, which
+a Rust audio crate uses to build the Opus codec it bundles, and NASM, which assembles
+the vector code of the bundled OpenH264 decoder. Without NASM the decoder still builds,
+but runs much slower. Keep the committed
 `Cargo.lock`.
 
 ## Build and install
@@ -130,6 +132,8 @@ microphone or printer support on an actual supported Windows host.
 - Native window controls fail: try `WINRDP_SYSTEM_FRAME=1 winrdp-next`.
 - Compare TCP and UDP: launch with `WINRDP_UDP=0` or `WINRDP_UDP=1`.
 - Graphics pipeline: `WINRDP_EGFX=0` forces the legacy bitmap path.
+- Video decoding: `WINRDP_H264=software` skips the GPU and `WINRDP_H264=0` turns H.264 off.
+- Window drawing: `WINRDP_RENDERER=software` stops the session window using the GPU.
 - Build fails: inspect the final error in `logs/build-*.log`; logs may contain
   local paths or hostnames, so redact them before posting an issue.
 

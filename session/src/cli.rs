@@ -10,6 +10,7 @@ use ironrdp::client::config::{
     ClipboardType as ResolvedClipboardType, Config, ConfigBuilder, Destination, DvcProxyInfo, MissingField,
     TransportKind, UdpVersion, VmConnectMode,
 };
+use ironrdp::client::h264::H264DecoderFactory;
 use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, client_codecs_capabilities};
 use ironrdp_cfg::PropertySetExt as _;
 use tap::prelude::*;
@@ -415,6 +416,10 @@ impl ViewerConfig {
             });
         }
 
+        // An H.264 decoder also makes the client accept Windows' separate video channels, which this
+        // window has never presented. Without them, video stays in the graphics pipeline.
+        properties.insert("videoplaybackmode", 0);
+
         // The library overlays everything expressible as a `.rdp` property: destination, credentials,
         // transport, channels, desktop size, audio, DVC proxies, etc.
         let builder = ConfigBuilder::from_property_set(&properties)?;
@@ -427,6 +432,12 @@ impl ViewerConfig {
             .with_tcp_connect_attempt_timeout(Duration::from_secs(8))
             .with_udp_transport(env_on("IRONRDP_UDP"))
             .with_graphics_pipeline(env_on("IRONRDP_EGFX"));
+        // The GPU decodes H.264 when it can, and the bundled OpenH264 otherwise.
+        match std::env::var("WINRDP_H264").as_deref() {
+            Ok("0") => builder = builder.with_h264_decoder(None),
+            Ok("software") => builder = builder.with_h264_decoder(Some(H264DecoderFactory::openh264())),
+            _ => {}
+        }
         if args.audio_latency_ms.is_none()
             && properties
                 .get::<i64>(ironrdp::client::audio::LATENCY_PROPERTY)

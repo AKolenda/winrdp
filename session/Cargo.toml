@@ -34,7 +34,7 @@ ironrdp = { path = "../third_party/ironrdp/crates/ironrdp", features = ["connect
 # The client's protocol features, chosen here rather than through `ironrdp/client-all`, which
 # also turns on Windows 365, USB, camera and cloud support this window does not offer.
 # `ironrdp-daemon` turns on Microsoft Entra sign-in and video redirection for itself.
-ironrdp-client = { path = "../third_party/ironrdp/crates/ironrdp-client", features = ["parallel-graphics", "sound", "audio-endpoints", "clipboard", "rdpdr", "smartcard", "gateway", "dvc-pipe-proxy", "dvc-com-plugin", "webauthn", "vmconnect", "location", "udp"] }
+ironrdp-client = { path = "../third_party/ironrdp/crates/ironrdp-client", features = ["openh264", "vaapi", "parallel-graphics", "sound", "audio-endpoints", "clipboard", "rdpdr", "smartcard", "gateway", "dvc-pipe-proxy", "dvc-com-plugin", "webauthn", "vmconnect", "location", "udp"] }
 ironrdp-cfg = { path = "../third_party/ironrdp/crates/ironrdp-cfg" }
 ironrdp-propertyset = { path = "../third_party/ironrdp/crates/ironrdp-propertyset" }
 ironrdp-rdpfile = { path = "../third_party/ironrdp/crates/ironrdp-rdpfile" }
@@ -42,6 +42,9 @@ ironrdp-rdpdr-native = { path = "../third_party/ironrdp/crates/ironrdp-rdpdr-nat
 winit = { version = "0.30", features = ["rwh_06", "wayland", "x11"] }
 png = "0.18"
 softbuffer = "0.4"
+# Draws the window when a Vulkan driver is installed; softbuffer covers every other machine.
+wgpu = { version = "27", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
+bytemuck = "1"
 clap = { version = "4.6", features = ["derive", "cargo", "env"] }
 inquire = "0.9"
 proc-exit = "2"

@@ -100,6 +100,13 @@ impl CloseDialog {
         })
     }
 
+    /// The smallest window the panel is drawn in, and where it lands there.
+    pub(crate) fn tight() -> (PhysicalSize<u32>, (u32, u32)) {
+        let size = PhysicalSize::new((WIDTH + 8) as u32, (BODY_HEIGHT + FOOTER_HEIGHT + 8) as u32);
+        let (left, top) = Self::origin(size);
+        (size, (left as u32, top as u32))
+    }
+
     fn hit(size: PhysicalSize<u32>, x: f64, y: f64) -> Option<Choice> {
         if !Self::fits(size) {
             return None;

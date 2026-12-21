@@ -21,6 +21,7 @@ use winit::raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
 use winit::window::{Cursor, Window, WindowAttributes};
 
 use crate::damage::{self, Damage, Layout, Rect};
+use crate::gpu;
 use crate::input::{InputQueue, InputTarget};
 use crate::resize::{Resize, Target};
 use crate::status::{
@@ -31,7 +32,8 @@ use crate::status::{
 pub use crate::status::{STARTUP_FAILURE_EXIT, report_display_failure, report_runtime_failure, report_startup_failure};
 
 type Surface = softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>;
-type WindowSurface = (Arc<Window>, Surface);
+/// No software surface while the GPU draws the window.
+type WindowSurface = (Arc<Window>, Option<Surface>);
 
 const CONNECTION_LIMIT: Duration = Duration::from_secs(30);
 /// Keep the spare pair only while resize events keep arriving.
@@ -106,6 +108,14 @@ pub struct RpcApp {
     history: damage::History,
     /// Source pixels for scaling after releasing the protocol thread's frame lock.
     scaled_frame: Option<damage::FrameCache>,
+    /// Whether the last present scaled the desktop, so pointer input maps the same way.
+    scaled: bool,
+    /// The GPU while another thread opens it.
+    gpu_startup: Option<gpu::Startup>,
+    /// Draws the window instead of softbuffer once the GPU is ready.
+    gpu: Option<gpu::Presenter>,
+    /// What the GPU last drew, besides the desktop's pixels.
+    gpu_drawn: Option<(Layout, Option<gpu::Picture>, bool)>,
     /// The window areas the connection bar and the close dialog covered in the last present.
     overlays: Damage,
     /// Whether the last present dimmed the desktop for the close dialog.
@@ -438,6 +448,10 @@ impl RpcApp {
             desktop_size: (0, 0),
             history: damage::History::default(),
             scaled_frame: None,
+            scaled: false,
+            gpu_startup: gpu::Startup::begin(gpu::Choice::from_env()),
+            gpu: None,
+            gpu_drawn: None,
             overlays: Damage::new(),
             dialog_visible: false,
             input: InputQueue::default(),
@@ -617,8 +631,15 @@ impl RpcApp {
     /// allows (see [`damage::History`]). During a resize the old frame is fitted to the
     /// new window until the remote pixels arrive or the preview expires.
     fn present_frame(&mut self, present: Present) -> Result<(), softbuffer::SoftBufferError> {
+        if self.present_on_gpu(present) {
+            return Ok(());
+        }
         let Some((window, surface)) = self.window.as_mut() else {
             return Ok(());
+        };
+        let surface = match surface {
+            Some(surface) => surface,
+            None => surface.insert(softbuffer::Surface::new(&self.context, Arc::clone(window))?),
         };
         let started = Instant::now();
         let size = self.window_size;
@@ -684,6 +705,7 @@ impl RpcApp {
         // settles, switch from the drag preview to filtered scaling.
         self.resize.presented(size, self.desktop_size);
         let fit = damage::Fit::new(size, self.desktop_size);
+        self.scaled = fit.is_some();
         // An overlay is repainted whole over the frame, and where one was painted last
         // time the frame has to show again.
         let mut changed: Damage = dirty
@@ -753,6 +775,136 @@ impl RpcApp {
         self.dialog_visible = dialog_visible;
         self.frame.lock().record_present(started.elapsed());
         Ok(())
+    }
+
+    /// Draws the window with the GPU, or returns `false` for software to draw it.
+    ///
+    /// Software drawing covers the connection attempt. The GPU takes over at the first
+    /// desktop frame after it is ready, and gives the window back for good if it fails.
+    fn present_on_gpu(&mut self, present: Present) -> bool {
+        let Some((window, surface)) = self.window.as_mut() else {
+            return false;
+        };
+        let size = self.window_size;
+        let started = Instant::now();
+        // Read the size alone first: creating the presenter must not hold up the RDP session.
+        let desktop = {
+            let frame = self.frame.lock();
+            (frame.width(), frame.height())
+        };
+        if self.gpu.is_none() {
+            if desktop == (0, 0) || self.certificate.is_some() {
+                return false;
+            }
+            let Some(startup) = self.gpu_startup.take() else {
+                return false;
+            };
+            (self.gpu_startup, self.gpu) = startup.finish(window, desktop);
+        }
+        if self.gpu.as_ref().is_some_and(|gpu| !gpu.usable(size, desktop)) {
+            warn!("Drawing the window in software from now on");
+            self.gpu = None;
+            self.history = damage::History::default();
+        }
+        let Some(gpu) = &mut self.gpu else {
+            return false;
+        };
+        if surface.take().is_some() {
+            // Free the software buffers, which hold several copies of the window.
+            self.spare = None;
+            self.scaled_frame = None;
+            self.gpu_drawn = None;
+        }
+        let mut frame = self.frame.lock();
+        let desktop = (frame.width(), frame.height());
+        self.desktop_size = desktop;
+
+        const BACKGROUND: u32 = 0x001c_2532;
+        if let Some(dialog) = &mut self.certificate {
+            drop(frame);
+            let panel = gpu::Overlay::covering(size, |pixels| dialog.paint(pixels, size));
+            self.gpu_drawn = None;
+            if !gpu.draw(window, size, BACKGROUND, None, &[panel]) {
+                window.request_redraw();
+            }
+            return true;
+        }
+        if desktop == (0, 0) {
+            drop(frame);
+            self.gpu_drawn = None;
+            if !gpu.draw(window, size, BACKGROUND, None, &[]) {
+                window.request_redraw();
+            }
+            return true;
+        }
+
+        let dirty: Damage = frame.take_dirty_regions().map(|dirty| Rect::from(&dirty)).collect();
+        gpu.upload(frame.pixels(), desktop, &dirty);
+        drop(frame);
+
+        self.resize.presented(size, desktop);
+        let fit = damage::Fit::new(size, desktop);
+        self.scaled = fit.is_some();
+        let bar_shown = window.fullscreen().is_some() && (self.link.reconnecting() || self.bar.is_shown());
+        let dialog = self
+            .close_dialog
+            .as_ref()
+            .and_then(|dialog| Some((dialog, crate::modal::CloseDialog::bounds(size)?)));
+        let picture = gpu::Picture {
+            area: fit.map_or(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: desktop.0.into(),
+                    height: desktop.1.into(),
+                },
+                damage::Fit::area,
+            ),
+            filtered: fit.is_some() && !self.resize.preview(),
+            dimmed: dialog.is_some(),
+        };
+        let layout = Layout { window: size, desktop };
+        let drawn = Some((layout, Some(picture), bar_shown));
+        // A frame callback can arrive with nothing new to show. An overlay may have changed
+        // even so, and a full redraw may follow lost window contents.
+        let overlaid = bar_shown || dialog.is_some();
+        if dirty.is_empty() && present == Present::Changes && !overlaid && self.gpu_drawn == drawn {
+            return true;
+        }
+
+        let mut overlays: SmallVec<[gpu::Overlay; 2]> = SmallVec::new();
+        if bar_shown {
+            let (left, top, width, height) = self.bar.rect(size);
+            if width != 0 && height != 0 {
+                let rect = Rect {
+                    x: left as u32,
+                    y: top as u32,
+                    width: width as u32,
+                    height: height as u32,
+                };
+                // The bar centres itself, so a buffer of its own size holds just the bar.
+                let own = PhysicalSize::new(rect.width, rect.height);
+                let mut bar = gpu::Overlay::rasterize(rect, own, (0, 0), |pixels| {
+                    self.bar.paint(pixels, own);
+                });
+                bar.dimmed = dialog.is_some();
+                overlays.push(bar);
+            }
+        }
+        if let Some((dialog, rect)) = dialog {
+            let (own, origin) = crate::modal::CloseDialog::tight();
+            overlays.push(gpu::Overlay::rasterize(rect, own, origin, |pixels| {
+                dialog.paint(pixels, own);
+            }));
+        }
+        if gpu.draw(window, size, 0, Some(picture), &overlays) {
+            self.gpu_drawn = drawn;
+            self.frame.lock().record_present(started.elapsed());
+        } else {
+            self.gpu_drawn = None;
+            window.request_redraw();
+        }
+        true
     }
 
     /// Leave or enter borderless full screen; the bar and Ctrl+Alt+Enter both land here.
@@ -940,7 +1092,7 @@ impl RpcApp {
             now
         };
         if self.resize.expire(now)
-            && self.scaled_frame.is_some()
+            && self.scaled
             && let Some((window, _)) = self.window.as_ref()
         {
             // The geometry is unchanged, but the filter now affects every pixel.
@@ -998,7 +1150,7 @@ impl RpcApp {
                     }
                 };
                 self.window_size = window.inner_size();
-                self.window = Some((window, surface));
+                self.window = Some((window, Some(surface)));
             }
             Err(error) => {
                 error!(%error, "Failed to create window");
@@ -1214,12 +1366,7 @@ impl RpcApp {
                 } else {
                     desktop_pointer
                 };
-                let on_desktop = map(
-                    (position.x, position.y),
-                    win_size,
-                    self.desktop_size,
-                    self.scaled_frame.is_some(),
-                );
+                let on_desktop = map((position.x, position.y), win_size, self.desktop_size, self.scaled);
                 let Some((x, y)) = on_desktop else {
                     // Ignore unheld motion over the bars beside the desktop.
                     return;
@@ -1236,12 +1383,7 @@ impl RpcApp {
                 {
                     return;
                 }
-                if let Some((x, y)) = desktop_pointer(
-                    self.pointer,
-                    self.window_size,
-                    self.desktop_size,
-                    self.scaled_frame.is_some(),
-                ) {
+                if let Some((x, y)) = desktop_pointer(self.pointer, self.window_size, self.desktop_size, self.scaled) {
                     self.input
                         .wheel(&self.input_target, ironrdp::input::MousePosition { x, y }, delta);
                 }
@@ -1268,12 +1410,7 @@ impl RpcApp {
                 } else {
                     desktop_pointer
                 };
-                let point = map(
-                    self.pointer,
-                    self.window_size,
-                    self.desktop_size,
-                    self.scaled_frame.is_some(),
-                );
+                let point = map(self.pointer, self.window_size, self.desktop_size, self.scaled);
                 if state == event::ElementState::Pressed && point.is_none() {
                     return;
                 }
@@ -1455,9 +1592,9 @@ impl RpcApp {
                     return;
                 }
                 let (x, y) = self
-                    .scaled_frame
-                    .as_ref()
-                    .and_then(|_| damage::Fit::new(self.window_size, self.desktop_size))
+                    .scaled
+                    .then(|| damage::Fit::new(self.window_size, self.desktop_size))
+                    .flatten()
                     .map_or((u32::from(x), u32::from(y)), |fit| fit.pointer(x, y));
                 if let Err(error) = window.set_cursor_position(PhysicalPosition::new(x, y)) {
                     trace!(?error, "Compositor declined the remote pointer position");
