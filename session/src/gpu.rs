@@ -571,8 +571,8 @@ impl Presenter {
             if dimmed { crate::drawing::DIMMED } else { 1.0 },
         ];
         let mut bytes = [0; QUAD_SIZE];
-        for (chunk, value) in bytes.chunks_exact_mut(4).zip(values) {
-            chunk.copy_from_slice(&value.to_ne_bytes());
+        for (chunk, value) in bytes.as_chunks_mut().0.iter_mut().zip(values) {
+            *chunk = value.to_ne_bytes();
         }
         self.device.queue.write_buffer(&quad.uniform, 0, &bytes);
     }
