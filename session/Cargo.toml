@@ -45,6 +45,7 @@ softbuffer = "0.4"
 # Draws the window when a Vulkan driver is installed; softbuffer covers every other machine.
 wgpu = { version = "27", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
 bytemuck = "1"
+winrdp-dmabuf = { path = "../dmabuf" }
 clap = { version = "4.6", features = ["derive", "cargo", "env"] }
 inquire = "0.9"
 proc-exit = "2"

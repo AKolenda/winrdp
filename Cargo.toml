@@ -1,5 +1,5 @@
 [workspace]
-members = ["launcher", "session", "xtask"]
+members = ["dmabuf", "launcher", "session", "xtask"]
 # The IronRDP fork is its own workspace; the session uses its crates by path.
 exclude = ["third_party"]
 resolver = "3"

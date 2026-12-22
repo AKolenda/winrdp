@@ -8097,6 +8097,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "winrdp-dmabuf"
+version = "0.0.0"
+dependencies = [
+ "ash",
+ "wgpu",
+]
+
+[[package]]
 name = "winrdp-next"
 version = "0.10.0-rc.1"
 dependencies = [
@@ -8151,6 +8159,7 @@ dependencies = [
  "wgpu",
  "whoami",
  "winit",
+ "winrdp-dmabuf",
  "x11rb",
  "zeroize",
 ]

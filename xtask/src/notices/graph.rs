@@ -11,6 +11,8 @@ use crate::util;
 
 /// The shipped packages, and the name each goes by in `used_by`.
 const ROOTS: [(&str, &str); 2] = [("winrdp-next", "launcher"), ("winrdp-session", "session")];
+/// Our own crate that the session depends on, so the project's licence covers it.
+const OWN: &str = "winrdp-dmabuf";
 
 /// Every package the launcher and session build, sorted by name and version.
 pub(super) fn resolve(root: &Path) -> Result<Vec<Dependency>> {
@@ -28,7 +30,7 @@ pub(super) fn resolve(root: &Path) -> Result<Vec<Dependency>> {
     let ironrdp = root.join(IRONRDP);
     let mut dependencies = Vec::new();
     for ((name, version), features) in tree(root, &ROOTS.map(|(package, _)| package))? {
-        if ROOTS.iter().any(|(package, _)| *package == name) {
+        if name == OWN || ROOTS.iter().any(|(package, _)| *package == name) {
             continue;
         }
         let mut matching = metadata

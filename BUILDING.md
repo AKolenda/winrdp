@@ -19,8 +19,8 @@ git submodule update --init --recursive
 ```
 
 The fork lives on the
-[`fix/adaptive-audio-buffer` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/fix/adaptive-audio-buffer).
-The pinned [fork revision `4b514872`](https://github.com/AKolenda/ironrdp-winrdp/commit/4b5148728500a8e82e749b79aed68494bc28b974)
+[`perf/deferred-pictures` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/perf/deferred-pictures).
+The pinned [fork revision `04eafe75`](https://github.com/AKolenda/ironrdp-winrdp/commit/04eafe75fbcc871a90e227167e6aeaa37d80c1c0)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
 Use the committed submodule revision for reproducible builds.

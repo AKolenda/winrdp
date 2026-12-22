@@ -13,13 +13,15 @@ pub fn run(root: &Path) -> Result<()> {
         "fmt",
         "--check",
         "--package",
+        "winrdp-dmabuf",
+        "--package",
         "winrdp-next",
         "--package",
         "winrdp-session",
         "--package",
         "xtask",
     ]))
-    .context("Formatting check failed; run cargo fmt for the three workspace packages")?;
+    .context("Formatting check failed; run cargo fmt for the four workspace packages")?;
 
     // cargo-machete distinguishes a Cargo subcommand from `cargo run` using
     // this variable. Do not let xtask's package name confuse its argument parser.
@@ -27,7 +29,7 @@ pub fn run(root: &Path) -> Result<()> {
         util::cargo()
             .current_dir(root)
             .env_remove("CARGO_PKG_NAME")
-            .args(["machete", "launcher", "session", "xtask"]),
+            .args(["machete", "dmabuf", "launcher", "session", "xtask"]),
     )
     .context("Dependency check failed; install the tool with cargo install cargo-machete --version 0.9.2 --locked")?;
 

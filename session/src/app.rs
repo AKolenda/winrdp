@@ -698,6 +698,7 @@ impl RpcApp {
             window.pre_present_notify();
             return buffer.present();
         }
+        frame.resolve_pictures();
         let dirty: Damage = frame.take_dirty_regions().map(|dirty| Rect::from(&dirty)).collect();
 
         // Keep the whole desktop visible when a server ignores or adjusts a
@@ -871,9 +872,11 @@ impl RpcApp {
             return true;
         }
 
-        let dirty: Damage = frame.take_dirty_regions().map(|dirty| Rect::from(&dirty)).collect();
-        gpu.upload(frame.pixels(), desktop, &dirty);
+        let mut pictures = Vec::new();
+        let updated = gpu.upload(&mut frame, &mut pictures);
         drop(frame);
+        // The session can go on with the next picture while this one is uploaded.
+        gpu.convert(&pictures);
 
         self.resize.presented(size, desktop);
         let fit = damage::Fit::new(size, desktop);
@@ -901,7 +904,7 @@ impl RpcApp {
         // A frame callback can arrive with nothing new to show. An overlay may have changed
         // even so, and a full redraw may follow lost window contents.
         let overlaid = bar_shown || dialog.is_some();
-        if dirty.is_empty() && present == Present::Changes && !overlaid && self.gpu_drawn == drawn {
+        if !updated && present == Present::Changes && !overlaid && self.gpu_drawn == drawn {
             return true;
         }
 
