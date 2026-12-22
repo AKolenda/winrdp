@@ -19,8 +19,8 @@ git submodule update --init --recursive
 ```
 
 The fork lives on the
-[`feat/linux-h264-decoding` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/feat/linux-h264-decoding).
-The pinned [fork revision `270ff440`](https://github.com/AKolenda/ironrdp-winrdp/commit/270ff44087185bcc3042bc5974eca54c2d746f5d)
+[`perf/avc444-vectorized` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/perf/avc444-vectorized).
+The pinned [fork revision `87b9ede8`](https://github.com/AKolenda/ironrdp-winrdp/commit/87b9ede88b3dcc9c6cace2ca227dff6cc52c45e9)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
 Use the committed submodule revision for reproducible builds.
