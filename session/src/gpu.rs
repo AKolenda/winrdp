@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use ironrdp::client::framebuffer::{FrameUpdate, Framebuffer, PictureLayer};
+use ironrdp::client::framebuffer::{Avc444Layout, FrameUpdate, Framebuffer, PictureLayer, SharedPicture};
 #[cfg(target_os = "linux")]
 use ironrdp::client::h264::VaapiPicture;
 use tracing::{debug, info, warn};
@@ -264,37 +264,47 @@ pub struct Picture {
     pub dimmed: bool,
 }
 
-/// The part of a picture a layer shows.
-struct Shown {
-    /// In the picture's pixels, starting on a whole chroma sample.
+struct Quad {
+    uniform: wgpu::Buffer,
+    texture: wgpu::Texture,
+    bindings: wgpu::BindGroup,
+}
+
+/// Textures for the planes of the H.264 pictures drawn into the desktop texture.
+struct Planes {
+    placement: wgpu::Buffer,
+    /// Those of a picture, or of both views of an AVC444 one: luma, then U and V, or one texture with both.
+    views: Vec<Vec<wgpu::Texture>>,
+    /// Whether U and V share a texture.
+    paired: bool,
+    bindings: wgpu::BindGroup,
+}
+
+impl Planes {
+    fn hold(&self, views: &[View<'_>], paired: bool) -> bool {
+        self.paired == paired
+            && self.views.len() == views.len()
+            && self
+                .views
+                .iter()
+                .zip(views)
+                .all(|(own, view)| holds(&own[0], view.size))
+    }
+}
+
+/// Bytes of the shader's `Placement`.
+const PLACEMENT_SIZE: usize = 32;
+
+/// One decoded picture, and what of it is needed to draw a layer.
+struct View<'a> {
+    picture: &'a SharedPicture,
+    /// In its pixels, starting on a whole chroma sample.
     part: Rect,
-    /// The size of textures that hold any part the desktop can show.
+    /// The size of textures that hold any part a layer can need.
     size: PhysicalSize<u32>,
 }
 
-impl Shown {
-    fn new(layer: &PictureLayer, desktop: &wgpu::Texture) -> Option<Self> {
-        let picture = layer.picture();
-        let origin = (u32::from(layer.origin().0), u32::from(layer.origin().1));
-        let bounds = layer.rectangles().iter().map(Rect::from).reduce(Rect::union)?;
-        let (x, y) = ((bounds.x - origin.0) & !1, (bounds.y - origin.1) & !1);
-        // A picture can be larger than the desktop, by up to a macroblock.
-        let size = PhysicalSize::new(
-            u32::from(picture.width()).min(desktop.width()),
-            u32::from(picture.height()).min(desktop.height()),
-        );
-        let part = Rect {
-            x,
-            y,
-            width: bounds.x + bounds.width - origin.0 - x,
-            height: bounds.y + bounds.height - origin.1 - y,
-        };
-        Some(Self {
-            part: part.clip(size)?,
-            size,
-        })
-    }
-
+impl View<'_> {
     /// The chroma samples of the part.
     fn half(&self) -> Rect {
         Rect {
@@ -306,27 +316,68 @@ impl Shown {
     }
 }
 
-struct Quad {
-    uniform: wgpu::Buffer,
-    texture: wgpu::Texture,
-    bindings: wgpu::BindGroup,
-}
-
-/// The planes of the H.264 picture last drawn into the desktop texture.
-struct Planes {
-    placement: wgpu::Buffer,
-    luma: wgpu::Texture,
-    /// U and V, or one texture with both.
-    chroma: Vec<wgpu::Texture>,
-    bindings: wgpu::BindGroup,
+/// The pictures a layer shows: its own, or both views of an AVC444 one.
+fn views<'a>(layer: &'a PictureLayer, desktop: &wgpu::Texture) -> Option<Vec<View<'a>>> {
+    let picture = layer.picture();
+    let origin = (u32::from(layer.origin().0), u32::from(layer.origin().1));
+    let bounds = layer.rectangles().iter().map(Rect::from).reduce(Rect::union)?;
+    let (x, y) = ((bounds.x - origin.0) & !1, (bounds.y - origin.1) & !1);
+    let (right, bottom) = (bounds.x + bounds.width - origin.0, bounds.y + bounds.height - origin.1);
+    let Some(views) = picture.views() else {
+        // A picture can be larger than the desktop, by up to a macroblock.
+        let size = PhysicalSize::new(
+            u32::from(picture.width()).min(desktop.width()),
+            u32::from(picture.height()).min(desktop.height()),
+        );
+        let part = Rect {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        };
+        return Some(vec![View {
+            picture,
+            part: part.clip(size)?,
+            size,
+        }]);
+    };
+    let main = views.main();
+    let size = PhysicalSize::new(u32::from(main.width()), u32::from(main.height()));
+    // The chroma filter reads the whole blocks of two by two pixels the rectangles touch.
+    let part = Rect {
+        x,
+        y,
+        width: right.next_multiple_of(2) - x,
+        height: bottom.next_multiple_of(2) - y,
+    };
+    // The other view keeps a row's samples on both halves of its rows, and the first layout
+    // moves them within a row of macroblocks.
+    let top = y - y % 16;
+    let auxiliary = Rect {
+        x: 0,
+        y: top,
+        width: size.width,
+        height: bottom.next_multiple_of(16) - top,
+    };
+    Some(vec![
+        View {
+            picture: main,
+            part: part.clip(size)?,
+            size,
+        },
+        View {
+            picture: views.auxiliary(),
+            part: auxiliary.clip(size)?,
+            size,
+        },
+    ])
 }
 
 /// Draws pictures the GPU decoded without them passing through the processor.
 #[cfg(target_os = "linux")]
 struct Sharing {
     importer: winrdp_dmabuf::Importer,
-    pipeline: wgpu::RenderPipeline,
-    planes: Option<Planes>,
+    planes: Vec<Planes>,
 }
 
 pub struct Presenter {
@@ -337,9 +388,11 @@ pub struct Presenter {
     sampler: wgpu::Sampler,
     desktop_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
-    convert_pipeline: wgpu::RenderPipeline,
+    /// Converts a picture, and both views of an AVC444 one.
+    convert_pipelines: [wgpu::RenderPipeline; 2],
     desktop: Option<Quad>,
-    planes: Option<Planes>,
+    /// At most one for each of `convert_pipelines`.
+    planes: Vec<Planes>,
     #[cfg(target_os = "linux")]
     sharing: Option<Sharing>,
     overlays: Vec<Quad>,
@@ -489,10 +542,9 @@ impl Presenter {
             .flatten()
             .map(|importer| Sharing {
                 importer,
-                pipeline: convert_pipeline("convert_pairs"),
-                planes: None,
+                planes: Vec::new(),
             });
-        let convert_pipeline = convert_pipeline("convert");
+        let convert_pipelines = ["convert", "convert_views"].map(convert_pipeline);
         surface.configure(gpu, &config);
         debug!(?format, present_mode = ?config.present_mode, "Configured the window for the GPU");
 
@@ -504,9 +556,9 @@ impl Presenter {
             sampler,
             desktop_pipeline,
             overlay_pipeline,
-            convert_pipeline,
+            convert_pipelines,
             desktop: None,
-            planes: None,
+            planes: Vec::new(),
             #[cfg(target_os = "linux")]
             sharing,
             overlays: Vec::new(),
@@ -552,10 +604,10 @@ impl Presenter {
             Some(desktop) if holds(&desktop.texture, extent) => desktop,
             _ => {
                 updates = frame.all_updates();
-                self.planes = None;
+                self.planes.clear();
                 #[cfg(target_os = "linux")]
                 if let Some(sharing) = &mut self.sharing {
-                    sharing.planes = None;
+                    sharing.planes.clear();
                 }
                 self.quad(extent, DESKTOP_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT)
             }
@@ -581,109 +633,103 @@ impl Presenter {
             return;
         };
         for layer in pictures {
-            let Some(shown) = Shown::new(layer, &desktop) else {
+            let Some(views) = views(layer, &desktop) else {
                 continue;
             };
             #[cfg(target_os = "linux")]
-            if self.convert_shared(layer, &shown, &desktop) {
+            if self.convert_shared(layer, &views, &desktop) {
                 continue;
             }
-            let planes = match self.planes.take() {
-                Some(planes) if holds(&planes.luma, shown.size) => planes,
-                _ => self.create_planes(shown.size, false, &self.convert_pipeline),
-            };
+            let mut planes = std::mem::take(&mut self.planes);
+            let index = self.planes_for(&mut planes, &views, false);
             let queue = &self.device.queue;
-            let picture = layer.picture().planes();
-            let (luma, stride) = picture.luma_plane();
-            write_plane(queue, &planes.luma, luma, stride, shown.part);
-            let (chroma, stride) = picture.chroma_planes();
-            for (texture, plane) in planes.chroma.iter().zip(chroma) {
-                write_plane(queue, texture, plane, stride, shown.half());
+            for (view, textures) in views.iter().zip(&planes[index].views) {
+                let picture = view.picture.planes();
+                let (luma, stride) = picture.luma_plane();
+                write_plane(queue, &textures[0], luma, stride, view.part);
+                let (chroma, stride) = picture.chroma_planes();
+                for (texture, plane) in textures[1..].iter().zip(chroma) {
+                    write_plane(queue, texture, plane, stride, view.half());
+                }
             }
-            let commands = self.draw_planes(&self.convert_pipeline, &planes, layer, &desktop);
+            let commands = self.draw_planes(&planes[index], layer, &desktop);
             self.device.queue.submit([commands]);
-            self.planes = Some(planes);
+            self.planes = planes;
         }
     }
 
     /// Draws a picture that is still where the GPU decoded it, or returns `false` for its planes to be read instead.
     #[cfg(target_os = "linux")]
-    fn convert_shared(&mut self, layer: &PictureLayer, shown: &Shown, desktop: &wgpu::Texture) -> bool {
-        let source = layer.picture().source().map(|source| source.as_any());
-        let Some(picture) = source.and_then(|source| source.downcast_ref::<VaapiPicture>()) else {
+    fn convert_shared(&mut self, layer: &PictureLayer, views: &[View<'_>], desktop: &wgpu::Texture) -> bool {
+        let sources: Option<Vec<&VaapiPicture>> = views
+            .iter()
+            .map(|view| view.picture.source()?.as_any().downcast_ref())
+            .collect();
+        let Some(sources) = sources else {
             return false;
         };
         let Some(mut sharing) = self.sharing.take() else {
             return false;
         };
-        if !sharing.importer.owns(picture.render_node()) {
+        if !sources
+            .iter()
+            .all(|picture| sharing.importer.owns(picture.render_node()))
+        {
             debug!("Another GPU decodes H.264, so its pictures are copied to the one drawing the window");
             return false;
         }
-        let planes = match sharing.planes.take() {
-            Some(planes) if holds(&planes.luma, shown.size) => planes,
-            _ => {
-                let planes = self.create_planes(shown.size, true, &sharing.pipeline);
-                // wgpu does not see the importer write to them. It would clear them before the first
-                // picture is drawn, unless it knows that they hold something.
-                // An odd edge rounds the chroma up to a whole sample.
-                let zeros = vec![0; (shown.size.width as usize + 1) * (shown.size.height as usize + 1)];
-                for (texture, bytes) in [(&planes.luma, 1), (&planes.chroma[0], 2)] {
-                    let size = PhysicalSize::new(texture.width(), texture.height());
-                    let stride = size.width * bytes;
-                    let rows = stride as usize * size.height as usize;
-                    copy_rows(
-                        &self.device.queue,
-                        texture,
-                        &zeros[..rows],
-                        stride,
-                        Rect::covering(size),
-                    );
-                }
-                planes
-            }
-        };
-        let origin = picture.crop_origin();
-        let part = winrdp_dmabuf::Part {
-            from: (shown.part.x + u32::from(origin.0), shown.part.y + u32::from(origin.1)),
-            to: (shown.part.x, shown.part.y),
-            size: (shown.part.width, shown.part.height),
-        };
-        let copied = picture.export().map_err(|error| error.to_string()).and_then(|memory| {
-            let memory = winrdp_dmabuf::Memory {
-                descriptor: memory.memory,
-                length: memory.length,
-                modifier: memory.modifier,
-                size: memory.size,
-                luma: memory.luma,
-                chroma: memory.chroma,
-            };
-            let targets = [&planes.luma, &planes.chroma[0]];
-            let draw = self.draw_planes(&sharing.pipeline, &planes, layer, desktop);
+        let index = self.planes_for(&mut sharing.planes, views, true);
+        let planes = &sharing.planes[index];
+        let copies = sources
+            .iter()
+            .zip(views)
+            .zip(&planes.views)
+            .map(|((picture, view), textures)| {
+                let memory = picture.export().map_err(|error| error.to_string())?;
+                let origin = picture.crop_origin();
+                Ok(winrdp_dmabuf::Copy {
+                    memory: winrdp_dmabuf::Memory {
+                        descriptor: memory.memory,
+                        length: memory.length,
+                        modifier: memory.modifier,
+                        size: memory.size,
+                        luma: memory.luma,
+                        chroma: memory.chroma,
+                    },
+                    part: winrdp_dmabuf::Part {
+                        from: (view.part.x + u32::from(origin.0), view.part.y + u32::from(origin.1)),
+                        to: (view.part.x, view.part.y),
+                        size: (view.part.width, view.part.height),
+                    },
+                    targets: [&textures[0], &textures[1]],
+                })
+            })
+            .collect::<Result<Vec<_>, String>>();
+        let copied = copies.and_then(|copies| {
+            let draw = self.draw_planes(planes, layer, desktop);
             sharing
                 .importer
-                .copy(&self.device.queue, memory, layer.picture().clone(), part, targets, draw)
+                .copy(&self.device.queue, copies, layer.picture().clone(), draw)
                 .map_err(|error| error.to_string())
         });
         if let Err(error) = copied {
             info!(%error, "Pictures the GPU decodes are read back to draw them");
             return false;
         }
-        sharing.planes = Some(planes);
         self.sharing = Some(sharing);
         true
     }
 
     /// Records drawing the planes into the desktop texture, within the layer's rectangles.
-    fn draw_planes(
-        &self,
-        pipeline: &wgpu::RenderPipeline,
-        planes: &Planes,
-        layer: &PictureLayer,
-        desktop: &wgpu::Texture,
-    ) -> wgpu::CommandBuffer {
+    fn draw_planes(&self, planes: &Planes, layer: &PictureLayer, desktop: &wgpu::Texture) -> wgpu::CommandBuffer {
         let origin = (u32::from(layer.origin().0), u32::from(layer.origin().1));
-        let placement = [origin.0, origin.1, 0, 0];
+        let (layout, half_width) = match layer.picture().views() {
+            Some(views) if views.layout() == Avc444Layout::V1 => (1, 0),
+            Some(views) => (2, views.v2_half_width() as u32),
+            None => (0, 0),
+        };
+        let mut placement = [0; PLACEMENT_SIZE / 4];
+        placement[..5].copy_from_slice(&[origin.0, origin.1, planes.paired.into(), layout, half_width]);
         self.device
             .queue
             .write_buffer(&planes.placement, 0, bytemuck::cast_slice(&placement));
@@ -701,7 +747,7 @@ impl Presenter {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(self.convert_pipeline(planes.views.len()));
         pass.set_bind_group(0, &planes.bindings, &[]);
         let extent = PhysicalSize::new(desktop.width(), desktop.height());
         for rect in layer.rectangles().iter().filter_map(|r| Rect::from(r).clip(extent)) {
@@ -712,8 +758,32 @@ impl Presenter {
         encoder.finish()
     }
 
-    /// Textures for the planes of a picture, with U and V in one texture when `paired`.
-    fn create_planes(&self, size: PhysicalSize<u32>, paired: bool, pipeline: &wgpu::RenderPipeline) -> Planes {
+    fn convert_pipeline(&self, views: usize) -> &wgpu::RenderPipeline {
+        &self.convert_pipelines[usize::from(1 < views)]
+    }
+
+    /// Finds textures for `views` among `kept`, or creates them in place of those for as many views of another size.
+    fn planes_for(&self, kept: &mut Vec<Planes>, views: &[View<'_>], paired: bool) -> usize {
+        if let Some(index) = kept.iter().position(|planes| planes.hold(views, paired)) {
+            return index;
+        }
+        kept.retain(|planes| planes.views.len() != views.len());
+        let planes = self.create_planes(views, paired);
+        if paired {
+            // wgpu does not see the importer write to them. It would clear them before the first
+            // picture is drawn, unless it knows that they hold something.
+            for texture in planes.views.iter().flatten() {
+                let size = PhysicalSize::new(texture.width(), texture.height());
+                let stride = size.width * texture.format().block_copy_size(None).unwrap_or(1);
+                let zeros = vec![0; stride as usize * size.height as usize];
+                copy_rows(&self.device.queue, texture, &zeros, stride, Rect::covering(size));
+            }
+        }
+        kept.push(planes);
+        kept.len() - 1
+    }
+
+    fn create_planes(&self, views: &[View<'_>], paired: bool) -> Planes {
         let gpu = &self.device.device;
         let plane = |width, height, format| {
             gpu.create_texture(&wgpu::TextureDescriptor {
@@ -731,44 +801,51 @@ impl Presenter {
                 view_formats: &[],
             })
         };
-        let luma = plane(size.width, size.height, wgpu::TextureFormat::R8Uint);
-        let formats: &[_] = if paired {
+        let chroma: &[_] = if paired {
             &[wgpu::TextureFormat::Rg8Uint]
         } else {
             &[wgpu::TextureFormat::R8Uint; 2]
         };
-        let chroma: Vec<_> = formats
+        let views: Vec<Vec<_>> = views
             .iter()
-            .map(|&format| plane(size.width.div_ceil(2), size.height.div_ceil(2), format))
+            .map(|view| {
+                let (width, height) = (view.size.width, view.size.height);
+                let luma = plane(width, height, wgpu::TextureFormat::R8Uint);
+                let chroma = chroma
+                    .iter()
+                    .map(|&format| plane(width.div_ceil(2), height.div_ceil(2), format));
+                [luma].into_iter().chain(chroma).collect()
+            })
             .collect();
         let placement = gpu.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 16,
+            size: PLACEMENT_SIZE as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let views: Vec<_> = [&luma]
-            .into_iter()
-            .chain(&chroma)
+        let bound: Vec<_> = views
+            .iter()
+            // The shader reads U and V from two bindings, which can be the same texture.
+            .flat_map(|textures| [&textures[0], &textures[1], &textures[textures.len() - 1]])
             .map(|texture| texture.create_view(&Default::default()))
             .collect();
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
             resource: placement.as_entire_binding(),
         }];
-        entries.extend((1..).zip(&views).map(|(binding, view)| wgpu::BindGroupEntry {
+        entries.extend((1..).zip(&bound).map(|(binding, view)| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         }));
         let bindings = gpu.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &pipeline.get_bind_group_layout(0),
+            layout: &self.convert_pipeline(views.len()).get_bind_group_layout(0),
             entries: &entries,
         });
         Planes {
             placement,
-            luma,
-            chroma,
+            views,
+            paired,
             bindings,
         }
     }
@@ -1034,7 +1111,7 @@ mod tests {
         Validator::new(ValidationFlags::all(), Capabilities::empty())
             .validate(&module)
             .expect("the shader is valid");
-        for name in ["corner", "desktop", "overlay", "everywhere", "convert", "convert_pairs"] {
+        for name in ["corner", "desktop", "overlay", "everywhere", "convert", "convert_views"] {
             assert!(module.entry_points.iter().any(|entry| entry.name == name), "{name}");
         }
     }

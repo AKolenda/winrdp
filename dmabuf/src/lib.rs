@@ -40,29 +40,6 @@ pub struct Part {
     pub size: (u32, u32),
 }
 
-impl Part {
-    /// Whether the part lies within the memory and the textures. The GPU does not check.
-    fn fits(&self, memory: &Memory, targets: [&wgpu::Texture; 2]) -> bool {
-        let Part { from, to, size } = *self;
-        let within = |start: (u32, u32), limit: (u32, u32)| {
-            let end = |start: u32, size: u32| start.checked_add(size);
-            end(start.0, size.0).is_some_and(|end| end <= limit.0)
-                && end(start.1, size.1).is_some_and(|end| end <= limit.1)
-        };
-        let [luma, chroma] = targets.map(|texture| (texture.width(), texture.height()));
-        let even = [from.0, from.1, to.0, to.1, memory.size.0, memory.size.1]
-            .iter()
-            .all(|value| value % 2 == 0);
-        let formats = targets.map(|texture| texture.format().block_copy_size(None));
-        even && size.0 != 0
-            && size.1 != 0
-            && within(from, memory.size)
-            && within(to, luma)
-            && chroma == (luma.0.div_ceil(2), luma.1.div_ceil(2))
-            && formats == [Some(1), Some(2)]
-    }
-}
-
 #[derive(Debug)]
 pub enum Error {
     Vulkan(&'static str, vk::Result),
@@ -132,11 +109,43 @@ struct Import {
     memories: [vk::DeviceMemory; 2],
 }
 
-/// A copy the GPU may still be making.
+/// A picture to copy with [`Importer::copy`].
+#[derive(Debug)]
+pub struct Copy<'a> {
+    pub memory: Memory,
+    pub part: Part,
+    /// Textures of one and two bytes a pixel, for the luma and the chroma plane.
+    pub targets: [&'a wgpu::Texture; 2],
+}
+
+impl Copy<'_> {
+    /// Whether the part lies within the memory and the textures. The GPU does not check.
+    fn fits(&self) -> bool {
+        let Part { from, to, size } = self.part;
+        let within = |start: (u32, u32), limit: (u32, u32)| {
+            let end = |start: u32, size: u32| start.checked_add(size);
+            end(start.0, size.0).is_some_and(|end| end <= limit.0)
+                && end(start.1, size.1).is_some_and(|end| end <= limit.1)
+        };
+        let [luma, chroma] = self.targets.map(|texture| (texture.width(), texture.height()));
+        let even = [from.0, from.1, to.0, to.1, self.memory.size.0, self.memory.size.1]
+            .iter()
+            .all(|value| value % 2 == 0);
+        let formats = self.targets.map(|texture| texture.format().block_copy_size(None));
+        even && size.0 != 0
+            && size.1 != 0
+            && within(from, self.memory.size)
+            && within(to, luma)
+            && chroma == (luma.0.div_ceil(2), luma.1.div_ceil(2))
+            && formats == [Some(1), Some(2)]
+    }
+}
+
+/// Copies the GPU may still be making.
 struct Copying {
     submission: wgpu::SubmissionIndex,
-    import: Import,
-    /// Keeps the decoder from writing to the picture.
+    imports: Vec<Import>,
+    /// Keeps the decoder from writing to the pictures.
     held: Box<dyn Send>,
 }
 
@@ -186,56 +195,71 @@ impl Importer {
         self.render_node == Some(i64::from(render_node))
     }
 
-    /// Copies `part` of a picture into `luma` and `chroma`, textures of one and two bytes a pixel, and then runs `draw`.
+    /// Copies parts of pictures into textures, and then runs `draw`.
     ///
-    /// The decoder must have finished the picture, and not write to it again before `held` is dropped.
+    /// The decoder must have finished the pictures, and not write to them again before `held` is dropped.
     pub fn copy(
         &mut self,
         queue: &wgpu::Queue,
-        memory: Memory,
+        copies: Vec<Copy<'_>>,
         held: impl Send + 'static,
-        part: Part,
-        [luma, chroma]: [&wgpu::Texture; 2],
         draw: wgpu::CommandBuffer,
     ) -> Result<(), Error> {
         self.collect(queue);
-        if !part.fits(&memory, [luma, chroma]) {
+        if !copies.iter().all(Copy::fits) {
             return Err(Error::Unsupported("the part to copy is not within both pictures"));
         }
-        let import = self.import(memory)?;
-        let images = import.images;
+        let mut imports = Vec::with_capacity(copies.len());
+        let mut planned = Vec::with_capacity(copies.len());
+        for Copy { memory, part, targets } in copies {
+            match self.import(memory) {
+                Ok(import) => {
+                    planned.push((import.images, part, targets));
+                    imports.push(import);
+                }
+                Err(error) => {
+                    imports.iter().for_each(|import| self.destroy(import));
+                    return Err(error);
+                }
+            }
+        }
 
         let mut prepare = self.device.create_command_encoder(&Default::default());
         prepare.transition_resources(
             std::iter::empty(),
-            [luma, chroma].into_iter().map(|texture| wgpu::wgt::TextureTransition {
-                texture,
-                selector: None,
-                state: wgpu::wgt::TextureUses::COPY_DST,
-            }),
+            planned
+                .iter()
+                .flat_map(|(_, _, targets)| *targets)
+                .map(|texture| wgpu::wgt::TextureTransition {
+                    texture,
+                    selector: None,
+                    state: wgpu::wgt::TextureUses::COPY_DST,
+                }),
         );
-        let raw = |texture: &wgpu::Texture| {
-            // SAFETY: Only wgpu destroys the textures, whose last use is in the commands submitted with these.
-            unsafe { texture.as_hal::<Vulkan>().map(|texture| texture.raw_handle()) }
-        };
-        let (Some(raw_luma), Some(raw_chroma)) = (raw(luma), raw(chroma)) else {
-            self.destroy(&import);
-            return Err(Error::Unsupported("the textures are not Vulkan's"));
-        };
-        let targets = [raw_luma, raw_chroma];
         let mut copy = self.device.create_command_encoder(&Default::default());
-        // SAFETY: The callback only records commands. The targets are in the layout `prepare` puts them in.
-        unsafe {
-            copy.as_hal_mut::<Vulkan, _, _>(|encoder| {
-                if let Some(encoder) = encoder {
-                    self.record(encoder.raw_handle(), images, targets, part);
-                }
-            });
+        for (images, part, targets) in planned {
+            let raw = |texture: &wgpu::Texture| {
+                // SAFETY: Only wgpu destroys the textures, whose last use is in the commands submitted with these.
+                unsafe { texture.as_hal::<Vulkan>().map(|texture| texture.raw_handle()) }
+            };
+            let (Some(luma), Some(chroma)) = (raw(targets[0]), raw(targets[1])) else {
+                imports.iter().for_each(|import| self.destroy(import));
+                return Err(Error::Unsupported("the textures are not Vulkan's"));
+            };
+            let targets = [luma, chroma];
+            // SAFETY: The callback only records commands. The targets are in the layout `prepare` puts them in.
+            unsafe {
+                copy.as_hal_mut::<Vulkan, _, _>(|encoder| {
+                    if let Some(encoder) = encoder {
+                        self.record(encoder.raw_handle(), images, targets, part);
+                    }
+                });
+            }
         }
         let submission = queue.submit([prepare.finish(), copy.finish(), draw]);
         self.copying.push_back(Copying {
             submission,
-            import,
+            imports,
             held: Box::new(held),
         });
         Ok(())
@@ -251,9 +275,9 @@ impl Importer {
             if finished.is_err() {
                 return;
             }
-            if let Some(Copying { import, held, .. }) = self.copying.pop_front() {
-                self.destroy(&import);
-                // Whatever was submitted while the import existed may be tied to the picture.
+            if let Some(Copying { imports, held, .. }) = self.copying.pop_front() {
+                imports.iter().for_each(|import| self.destroy(import));
+                // Whatever was submitted while the imports existed may be tied to the pictures.
                 queue.on_submitted_work_done(move || drop(held));
             }
         }
@@ -486,7 +510,7 @@ impl Drop for Importer {
         // A lost device runs nothing any more.
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         for copying in std::mem::take(&mut self.copying) {
-            self.destroy(&copying.import);
+            copying.imports.iter().for_each(|import| self.destroy(import));
         }
     }
 }
