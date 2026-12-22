@@ -20,7 +20,7 @@ git submodule update --init --recursive
 
 The fork lives on the
 [`perf/deferred-pictures` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/perf/deferred-pictures).
-The pinned [fork revision `04eafe75`](https://github.com/AKolenda/ironrdp-winrdp/commit/04eafe75fbcc871a90e227167e6aeaa37d80c1c0)
+The pinned [fork revision `e42cea2b`](https://github.com/AKolenda/ironrdp-winrdp/commit/e42cea2b174646e25589f1cdcb4163348e96f21f)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
 Use the committed submodule revision for reproducible builds.

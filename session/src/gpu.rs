@@ -1025,6 +1025,20 @@ fn copy_rows(queue: &wgpu::Queue, texture: &wgpu::Texture, rows: &[u8], stride: 
 mod tests {
     use super::*;
 
+    /// A shader the driver rejects only shows as slower drawing in software.
+    #[test]
+    fn the_shader_is_valid() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+
+        let module = wgpu::naga::front::wgsl::parse_str(SHADER).expect("the shader parses");
+        Validator::new(ValidationFlags::all(), Capabilities::empty())
+            .validate(&module)
+            .expect("the shader is valid");
+        for name in ["corner", "desktop", "overlay", "everywhere", "convert", "convert_pairs"] {
+            assert!(module.entry_points.iter().any(|entry| entry.name == name), "{name}");
+        }
+    }
+
     #[test]
     fn an_overlay_keeps_its_partly_covered_corners_as_alpha() {
         let size = PhysicalSize::new(4, 2);

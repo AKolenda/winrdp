@@ -40,6 +40,29 @@ pub struct Part {
     pub size: (u32, u32),
 }
 
+impl Part {
+    /// Whether the part lies within the memory and the textures. The GPU does not check.
+    fn fits(&self, memory: &Memory, targets: [&wgpu::Texture; 2]) -> bool {
+        let Part { from, to, size } = *self;
+        let within = |start: (u32, u32), limit: (u32, u32)| {
+            let end = |start: u32, size: u32| start.checked_add(size);
+            end(start.0, size.0).is_some_and(|end| end <= limit.0)
+                && end(start.1, size.1).is_some_and(|end| end <= limit.1)
+        };
+        let [luma, chroma] = targets.map(|texture| (texture.width(), texture.height()));
+        let even = [from.0, from.1, to.0, to.1, memory.size.0, memory.size.1]
+            .iter()
+            .all(|value| value % 2 == 0);
+        let formats = targets.map(|texture| texture.format().block_copy_size(None));
+        even && size.0 != 0
+            && size.1 != 0
+            && within(from, memory.size)
+            && within(to, luma)
+            && chroma == (luma.0.div_ceil(2), luma.1.div_ceil(2))
+            && formats == [Some(1), Some(2)]
+    }
+}
+
 #[derive(Debug)]
 pub enum Error {
     Vulkan(&'static str, vk::Result),
@@ -176,6 +199,9 @@ impl Importer {
         draw: wgpu::CommandBuffer,
     ) -> Result<(), Error> {
         self.collect(queue);
+        if !part.fits(&memory, [luma, chroma]) {
+            return Err(Error::Unsupported("the part to copy is not within both pictures"));
+        }
         let import = self.import(memory)?;
         let images = import.images;
 
@@ -188,15 +214,15 @@ impl Importer {
                 state: wgpu::wgt::TextureUses::COPY_DST,
             }),
         );
-        // SAFETY: Only wgpu destroys the textures, whose last use is in the commands submitted with these.
-        let targets = unsafe {
-            [luma, chroma].map(|texture| {
-                texture
-                    .as_hal::<Vulkan>()
-                    .map(|texture| texture.raw_handle())
-                    .unwrap_or_default()
-            })
+        let raw = |texture: &wgpu::Texture| {
+            // SAFETY: Only wgpu destroys the textures, whose last use is in the commands submitted with these.
+            unsafe { texture.as_hal::<Vulkan>().map(|texture| texture.raw_handle()) }
         };
+        let (Some(raw_luma), Some(raw_chroma)) = (raw(luma), raw(chroma)) else {
+            self.destroy(&import);
+            return Err(Error::Unsupported("the textures are not Vulkan's"));
+        };
+        let targets = [raw_luma, raw_chroma];
         let mut copy = self.device.create_command_encoder(&Default::default());
         // SAFETY: The callback only records commands. The targets are in the layout `prepare` puts them in.
         unsafe {
