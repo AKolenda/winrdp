@@ -19,8 +19,8 @@ git submodule update --init --recursive
 ```
 
 The fork lives on the
-[`perf/avc444-vectorized` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/perf/avc444-vectorized).
-The pinned [fork revision `87b9ede8`](https://github.com/AKolenda/ironrdp-winrdp/commit/87b9ede88b3dcc9c6cace2ca227dff6cc52c45e9)
+[`fix/adaptive-audio-buffer` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/fix/adaptive-audio-buffer).
+The pinned [fork revision `4b514872`](https://github.com/AKolenda/ironrdp-winrdp/commit/4b5148728500a8e82e749b79aed68494bc28b974)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
 Use the committed submodule revision for reproducible builds.

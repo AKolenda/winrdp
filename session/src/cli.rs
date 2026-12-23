@@ -7,8 +7,8 @@ use anyhow::Context as _;
 use clap::Parser;
 use clap::clap_derive::ValueEnum;
 use ironrdp::client::config::{
-    ClipboardType as ResolvedClipboardType, Config, ConfigBuilder, Destination, DvcProxyInfo, MissingField,
-    TransportKind, UdpVersion, VmConnectMode,
+    AudioQualityMode, ClipboardType as ResolvedClipboardType, Config, ConfigBuilder, Destination, DvcProxyInfo,
+    MissingField, TransportKind, UdpVersion, VmConnectMode,
 };
 use ironrdp::client::h264::H264DecoderFactory;
 use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, client_codecs_capabilities};
@@ -444,6 +444,10 @@ impl ViewerConfig {
                 .is_none()
         {
             builder = builder.with_audio_latency(Duration::from_millis(50));
+        }
+        // Left to its own choice, Windows may send compressed mono even to a PC nearby.
+        if properties.get::<i64>("audioqualitymode").is_none() {
+            builder = builder.with_audio_quality_mode(AudioQualityMode::High);
         }
         match std::env::var("IRONRDP_UDP_OFFER").as_deref() {
             Ok("1") => builder = builder.with_udp_offer_version(UdpVersion::V1),
@@ -885,6 +889,7 @@ mod tests {
         .expect("default audio settings");
         assert_eq!(config.channels().audio.latency, Some(Duration::from_millis(50)));
         assert!(!config.channels().audio_endpoints.enabled);
+        assert_eq!(config.audio_quality_mode(), AudioQualityMode::High);
         assert_eq!(config.tcp_connect_attempt_timeout(), Some(Duration::from_secs(8)));
     }
 
