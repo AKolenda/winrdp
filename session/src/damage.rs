@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 
-use ironrdp::pdu::geometry::InclusiveRectangle;
+use ironrdp::pdu::geometry::{ExclusiveRectangle, InclusiveRectangle};
 use smallvec::{SmallVec, smallvec};
 use winit::dpi::PhysicalSize;
 
@@ -44,6 +44,17 @@ impl Rect {
         })
     }
 
+    /// The smallest rectangle containing both.
+    pub fn union(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Self {
+            x,
+            y,
+            width: (self.x + self.width).max(other.x + other.width) - x,
+            height: (self.y + self.height).max(other.y + other.height) - y,
+        }
+    }
+
     fn covers(self, size: PhysicalSize<u32>) -> bool {
         self.x == 0 && self.y == 0 && self.width >= size.width && self.height >= size.height
     }
@@ -55,6 +66,17 @@ impl Rect {
             width: self.width.try_into().ok()?,
             height: self.height.try_into().ok()?,
         })
+    }
+}
+
+impl From<&ExclusiveRectangle> for Rect {
+    fn from(rect: &ExclusiveRectangle) -> Self {
+        Self {
+            x: u32::from(rect.left),
+            y: u32::from(rect.top),
+            width: u32::from(rect.right).saturating_sub(u32::from(rect.left)),
+            height: u32::from(rect.bottom).saturating_sub(u32::from(rect.top)),
+        }
     }
 }
 

@@ -92,7 +92,7 @@ fn rust_only() {
         })
         .collect();
     assert_eq!(native, Vec::<&str>::new());
-    for member in ["launcher", "session", "xtask"] {
+    for member in ["dmabuf", "launcher", "session", "xtask"] {
         let build_script = root().join(member).join("build.rs");
         if build_script.exists() {
             assert!(

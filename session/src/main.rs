@@ -98,6 +98,7 @@ fn main() -> anyhow::Result<()> {
     let frame = SharedFramebuffer::new();
     let mut client = RdpClient::new(config, output_event_sender)
         .with_shared_framebuffer(frame.clone())
+        .with_deferred_pictures()
         .with_local_resize_fallback();
     if reconnect {
         client = client.with_auto_reconnect(1);
@@ -173,6 +174,7 @@ fn main() -> anyhow::Result<()> {
     // A refused or dropped session exits non-zero; the launcher reads the reason
     // from the status file the window wrote before it closed.
     let exit_code = app.exit_code();
+    drop(app);
     if exit_code != 0 {
         proc_exit::Code::from(exit_code).process_exit();
     }

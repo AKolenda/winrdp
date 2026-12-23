@@ -39,7 +39,8 @@ before the desktop libraries load.
 | `session/src/certificate.rs` | Certificate questions, endpoint-specific exceptions and change confirmation. |
 | `session/src/damage.rs` | Clipped rectangles, buffer-age history and pixel copies. |
 | `session/src/drawing.rs` | Shared software drawing and text primitives. |
-| `session/src/gpu.rs` | Optional Vulkan presentation: desktop texture, scaling and overlay blending. |
+| `session/src/gpu.rs` | Optional Vulkan presentation: desktop texture, H.264 color conversion, scaling and overlay blending. |
+| `dmabuf/src/lib.rs` | Copies pictures from the GPU's video decoder to wgpu without passing through memory. |
 | `session/src/input.rs` | Bounded input delivery, backpressure and releasing held keys/buttons. |
 | `session/src/locks.rs` | X11 keyboard indicator state on connect and focus changes. |
 | `session/src/resize.rs` | Resize timing, suppression of intermediate layouts and preview expiry. |
@@ -121,6 +122,8 @@ provide bounds that fit the surface; the bar and modal tests cover tiny windows.
 ## Static-analysis policy
 
 The application workspace forbids unsafe code and ignored `must_use` results.
+Only `dmabuf`, which calls Vulkan directly, may use unsafe code, and Clippy
+requires each block there to say why it is sound.
 Clippy also rejects debug macros and placeholder implementations, and checks for
 unchecked unwraps, explicit panics, redundant clones and avoidable collections.
 Tests may panic or unwrap fixture setup; production code must handle runtime
