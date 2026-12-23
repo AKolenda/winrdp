@@ -1,9 +1,10 @@
 # Framebuffer rendering
 
-The session shares a persistent framebuffer with the client engine. Each graphics
-update converts its changed rectangle into that framebuffer; pending rectangles
-are combined until the window copies them. A queued notification contains no
-pixels, so replacing a notification cannot discard an intermediate region.
+The session shares a persistent framebuffer with the client engine. Pending
+updates can retain up to 32 separate rectangles before falling back to a
+bounding box. A blinking caret and a changing clock can therefore leave the
+pixels between them alone. Notifications contain no pixels. Replacing a queued
+notification preserves all changes until the window takes the accumulated damage.
 
 `session/src/damage.rs` handles window clipping, black padding and softbuffer
 buffer ages. A reused buffer receives the changes made since its last use. Window
@@ -16,6 +17,24 @@ source pixels into a private cache and releases the shared framebuffer before
 filtering. Switching through an unscaled presentation discards that cache so later
 scaled draws cannot reuse stale pixels. Bilinear damage expands in source pixels
 before mapping to the window, including the wider filter footprint when enlarging.
+The scaler reuses column weights and two horizontally filtered rows. During a
+dynamic resize the temporary preview uses nearest-neighbor sampling instead.
+Pointer coordinates follow the displayed image in both cases. The normal
+pixel-for-pixel copy resumes when Windows supplies the requested size.
+
+An odd-width window can be one pixel wider than the even-width RDP desktop.
+When heights match, the direct copy keeps the image at the origin and clears
+the extra column on the right. This avoids caching a second copy of an
+unscaled desktop. Clicks in the padding are ignored. An active drag stays
+on the last desktop pixel until the button is released. Two extra columns
+still require centering the image.
+
+During a continuous Wayland resize, waiting for the compositor to release
+the previous buffer can also delay input. The session alternates two
+softbuffer pools on size changes and invalidates the damage history on
+each switch. Both pools use the same native window. The spare expires after
+150 ms without another size change. See the [drag comparison](PERFORMANCE.md#continuous-dragging-and-resource-use)
+for the impact on input latency, CPU and peak memory.
 
 Opening or closing the disconnect dialog invalidates the whole window once. While
 it stays open, only freshly copied damage is dimmed; the panel repaints separately.

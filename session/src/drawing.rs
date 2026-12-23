@@ -13,6 +13,8 @@ const FONT_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
 ];
 
 /// The system font the bar and the dialogs rasterize with, if one is installed.
@@ -224,7 +226,13 @@ mod bitmap {
             '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
             '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00110, 0b00110],
             '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-            _ => [0; GLYPH_H],
+            ':' => [0, 0b00110, 0b00110, 0, 0b00110, 0b00110, 0],
+            '[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
+            ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
+            '_' => [0, 0, 0, 0, 0, 0, 0b11111],
+            '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
+            ' ' => [0; GLYPH_H],
+            _ => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100],
         }
     }
 

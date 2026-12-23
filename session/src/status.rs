@@ -3,6 +3,7 @@
 //! The status file is the boundary between the session process and its launcher.
 //! Keep its state names, failure tags and transport labels stable.
 
+use ironrdp::session::GracefulDisconnectReason;
 use tracing::{error, warn};
 
 /// Human-readable transport, as shown in the window title: `UDP v2` when graphics
@@ -19,6 +20,11 @@ pub(crate) fn transport_label(reliable_udp: bool, udp_version: Option<u16>) -> S
 /// The file named by `WINRDP_STATUS_FILE` is replaced atomically.
 pub(crate) fn write_status_file(reliable_udp: bool, udp_version: Option<u16>) {
     write_status(&transport_status(reliable_udp, udp_version));
+}
+
+/// Keep a live launcher tab during the server-authorized reconnect attempt.
+pub(crate) fn write_reconnecting_status() {
+    write_status("{\"state\":\"reconnecting\",\"transport\":\"reconnecting\",\"label\":\"Reconnecting\"}\n");
 }
 
 /// The transport record the launcher reads. It must keep carrying `label`: that
@@ -97,15 +103,15 @@ fn logon_status(code: ironrdp::connector::sspi::credssp::NStatusCode) -> Option<
     } else if code == N::ACCOUNT_LOCKED_OUT {
         (
             "account",
-            "That account is locked out on the Windows computer. Wait, or ask an administrator to unlock it.",
+            "That account is locked out on the remote computer. Wait, or ask an administrator to unlock it.",
         )
     } else if code == N::PASSWORD_EXPIRED || code == N::PASSWORD_MUST_CHANGE {
         (
             "account",
-            "That password has expired. Change it on the Windows computer, then connect again.",
+            "That password has expired. Change it on the remote computer, then connect again.",
         )
     } else if code == N::ACCOUNT_DISABLED {
-        ("account", "That account is disabled on the Windows computer.")
+        ("account", "That account is disabled on the remote computer.")
     } else if code == N::INVALID_LOGON_HOURS {
         ("account", "That account is not allowed to sign in at this time of day.")
     } else if code == N::INVALID_WORKSTATION {
@@ -113,14 +119,14 @@ fn logon_status(code: ironrdp::connector::sspi::credssp::NStatusCode) -> Option<
     } else if code == N::LOGON_TYPE_NOT_GRANTED || code == N::LOGON_NOT_GRANTED {
         (
             "account",
-            "That account may not sign in over Remote Desktop. Add it to the Remote Desktop Users group on the Windows computer.",
+            "That account may not sign in over Remote Desktop. Check its permissions on the remote computer.",
         )
     } else if code == N::SMARTCARD_LOGON_REQUIRED {
         ("account", "That account must sign in with a smart card.")
     } else if code == N::ACCOUNT_RESTRICTION {
         (
             "account",
-            "Windows refused this account. A blank password is not accepted over Remote Desktop.",
+            "The remote computer refused this account. Check its sign-in restrictions.",
         )
     } else if code == N::NO_LOGON_SERVERS {
         (
@@ -152,7 +158,10 @@ pub(crate) fn connect_failure(error: &ironrdp::connector::ConnectorError) -> Fai
 
     let detail = error.report().to_string();
     let (reason, message) = match error.kind() {
-        Kind::AccessDenied => ("credentials", WRONG_CREDENTIALS.to_owned()),
+        Kind::AccessDenied => (
+            "account",
+            "The remote computer denied access. Check that this account may sign in over Remote Desktop.".to_owned(),
+        ),
         Kind::Credssp(source) => source
             .nstatus
             .and_then(logon_status)
@@ -161,30 +170,34 @@ pub(crate) fn connect_failure(error: &ironrdp::connector::ConnectorError) -> Fai
                 if source.error_type == sspi::ErrorKind::LogonDenied {
                     ("credentials", WRONG_CREDENTIALS.to_owned())
                 } else {
-                    ("server", format!("Windows refused the sign-in: {}.", source.description))
+                    ("server", format!("The remote computer refused the sign-in: {}.", source.description))
                 }
             }),
         Kind::Negotiation(failure) => (
             "server",
-            format!("The Windows computer refused the connection: {failure}."),
+            format!("The remote computer refused the connection: {failure}."),
         ),
         Kind::Reason(reason) => (
             "server",
-            format!("The Windows computer refused the connection: {reason}."),
+            format!("The remote computer refused the connection: {reason}."),
         ),
         Kind::Encode(_) | Kind::Decode(_) => (
             "protocol",
-            "The Windows computer sent something this client could not read.".to_owned(),
+            "The remote computer sent something this client could not read.".to_owned(),
         ),
         // The host answered on the RDP port and then failed the secure handshake,
         // so the "is it switched on?" advice below would send the user the wrong way.
         _ if detail.contains(TLS_UPGRADE) => (
             "protocol",
-            "The Windows computer answered, but the secure connection could not be set up.".to_owned(),
+            "The remote computer answered, but the secure connection could not be set up.".to_owned(),
+        ),
+        _ if is_io_failure(error) && !detail.starts_with("[TCP connect]") && !detail.starts_with("[connect]") => (
+            "network",
+            "The connection stopped while setting up the remote desktop. Try connecting again.".to_owned(),
         ),
         _ if is_io_failure(error) => (
             "network",
-            "Could not reach the Windows computer. Check that it is switched on, reachable, and has Remote Desktop turned on.".to_owned(),
+            "Could not reach the remote computer. Check that it is switched on, reachable, and has Remote Desktop turned on.".to_owned(),
         ),
         kind => ("other", format!("The connection failed: {kind}.")),
     };
@@ -205,9 +218,41 @@ pub(crate) fn write_failure_status(failure: &Failure) {
     ));
 }
 
+/// GNOME Remote Login can close an authenticated connection while starting
+/// the sign-in screen. A closed socket cannot tell us whether a handover
+/// timed out or the server cancelled it deliberately. Leave retries to the user.
+pub(crate) fn session_failure(has_desktop: bool, detail: String) -> Failure {
+    let message = if has_desktop {
+        "The connection to the remote computer stopped."
+    } else {
+        "Connected, but the session closed before the desktop appeared. If the computer is starting up, wait a moment and connect again."
+    };
+    Failure {
+        reason: "session",
+        message: message.to_owned(),
+        detail,
+    }
+}
+
+fn disconnect_status(reason: &GracefulDisconnectReason) -> String {
+    let message = match reason {
+        GracefulDisconnectReason::UserInitiated => return CLOSED.to_owned(),
+        GracefulDisconnectReason::ServerInitiated => "The remote computer ended the session.".to_owned(),
+        GracefulDisconnectReason::Other(text) => format!("The remote computer ended the session. {}", escape(text)),
+    };
+    format!("{{\"state\":\"ended\",\"message\":\"{message}\"}}\n")
+}
+
+/// Show an explanation for a remote disconnect without treating it as a failed login.
+pub(crate) fn write_disconnect_status(reason: &GracefulDisconnectReason) {
+    write_status(&disconnect_status(reason));
+}
+
+const CLOSED: &str = "{\"state\":\"closed\"}\n";
+
 /// Publishes an ordinary end of session, so the launcher stays quiet about it.
 pub(crate) fn write_closed_status() {
-    write_status("{\"state\":\"closed\"}\n");
+    write_status(CLOSED);
 }
 
 /// What a session that never got as far as a window exits with. `EX_CONFIG` from
@@ -221,14 +266,41 @@ pub const STARTUP_FAILURE_EXIT: i32 = 78;
 /// launcher then tells the user to read a log that was never opened. Returns the
 /// exit code the process should use.
 pub fn report_startup_failure(error: &anyhow::Error) -> i32 {
+    startup_failure(
+        error,
+        "config",
+        "This computer's connection settings could not be used.",
+        STARTUP_FAILURE_EXIT,
+    )
+}
+
+pub fn report_display_failure(error: &anyhow::Error) -> i32 {
+    startup_failure(
+        error,
+        "display",
+        "The remote desktop window could not open. Check your local display.",
+        proc_exit::sysexits::OS_ERR.as_raw(),
+    )
+}
+
+pub fn report_runtime_failure(error: &anyhow::Error) -> i32 {
+    startup_failure(
+        error,
+        "runtime",
+        "Win RDP could not start the session process.",
+        proc_exit::sysexits::OS_ERR.as_raw(),
+    )
+}
+
+fn startup_failure(error: &anyhow::Error, reason: &'static str, message: &str, code: i32) -> i32 {
     let detail = format!("{error:#}");
     error!(%detail, "The session could not start");
     write_failure_status(&Failure {
-        reason: "config",
-        message: "This computer's connection settings could not be used.".to_owned(),
+        reason,
+        message: message.to_owned(),
         detail,
     });
-    STARTUP_FAILURE_EXIT
+    code
 }
 
 #[cfg(test)]
@@ -237,6 +309,26 @@ mod tests {
     use ironrdp::connector::{ConnectorError, ConnectorErrorKind, sspi};
 
     use super::{WRONG_CREDENTIALS, connect_failure, escape, transport_status};
+
+    #[test]
+    fn a_handover_that_ends_before_the_first_frame_does_not_prompt_for_a_new_password() {
+        for has_desktop in [true, false] {
+            let failure = super::session_failure(has_desktop, "peer closed the connection".to_owned());
+            assert_eq!(failure.reason, "session");
+            assert_eq!(failure.detail, "peer closed the connection");
+            assert_eq!(failure.message.contains("before the desktop appeared"), !has_desktop);
+            assert_eq!(failure.message.contains("connect again"), !has_desktop);
+        }
+    }
+
+    #[test]
+    fn only_local_disconnects_are_silent() {
+        use super::{GracefulDisconnectReason as Reason, disconnect_status};
+        assert_eq!(disconnect_status(&Reason::UserInitiated), "{\"state\":\"closed\"}\n");
+        assert!(disconnect_status(&Reason::ServerInitiated).contains("\"state\":\"ended\""));
+        let reason = Reason::Other("Idle \"limit\"\nreached".into());
+        assert!(disconnect_status(&reason).contains(r#"Idle \"limit\" reached"#));
+    }
 
     #[test]
     fn a_connected_session_still_publishes_the_transport_the_launcher_shows() {
@@ -255,10 +347,10 @@ mod tests {
     }
 
     #[test]
-    fn early_user_auth_denial_is_a_credentials_failure() {
+    fn early_user_auth_denial_does_not_blame_the_password() {
         let failure = connect_failure(&ConnectorError::new("CredSSP", ConnectorErrorKind::AccessDenied));
-        assert_eq!(failure.reason, "credentials");
-        assert_eq!(failure.message, WRONG_CREDENTIALS);
+        assert_eq!(failure.reason, "account");
+        assert!(failure.message.contains("denied access"));
     }
 
     #[test]
@@ -302,6 +394,16 @@ mod tests {
             .with_source(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
         let failure = connect_failure(&error);
         assert_eq!(failure.reason, "network");
+        assert!(failure.message.contains("reach"));
+    }
+
+    #[test]
+    fn a_drop_after_negotiation_does_not_say_the_host_is_offline() {
+        let error = ConnectorError::new("CredSSP", ConnectorErrorKind::Custom)
+            .with_source(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        let failure = connect_failure(&error);
+        assert_eq!(failure.reason, "network");
+        assert!(failure.message.contains("setting up"));
     }
 
     #[test]

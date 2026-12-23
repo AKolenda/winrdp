@@ -8,9 +8,41 @@ use winit::keyboard::KeyCode;
 #[cfg(windows)]
 use winit::{keyboard::PhysicalKey, platform::scancode::PhysicalKeyExtScancode as _};
 
+/// Winit exposes unrecognized Linux keys with the XKB offset already
+/// removed. These are evdev KEY_* codes from linux/input-event-codes.h.
+pub(crate) fn physical_key(key: winit::keyboard::PhysicalKey) -> Option<KeyCode> {
+    match key {
+        winit::keyboard::PhysicalKey::Code(code) => Some(code),
+        #[cfg(target_os = "linux")]
+        winit::keyboard::PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Xkb(raw)) => Some(match raw {
+            95 => KeyCode::NumpadComma,
+            128 => KeyCode::BrowserStop,
+            131 => KeyCode::Undo,
+            133 => KeyCode::Copy,
+            135 => KeyCode::Paste,
+            137 => KeyCode::Cut,
+            138 => KeyCode::Help,
+            140 => KeyCode::LaunchApp2,
+            142 => KeyCode::Sleep,
+            143 => KeyCode::WakeUp,
+            155 => KeyCode::LaunchMail,
+            156 => KeyCode::BrowserFavorites,
+            157 => KeyCode::LaunchApp1,
+            158 => KeyCode::BrowserBack,
+            159 => KeyCode::BrowserForward,
+            161 => KeyCode::Eject,
+            172 => KeyCode::BrowserHome,
+            173 => KeyCode::BrowserRefresh,
+            217 => KeyCode::BrowserSearch,
+            _ => return None,
+        }),
+        _ => None,
+    }
+}
+
 /// RDP expects PC/AT set-1 scancodes, while native winit scancodes vary by platform.
 ///
-/// `Pause` deliberately has no mapping because [MS-RDPBCGR] 2.2.8.1.2.2.1 requires four events, including `EXTENDED1`, while `Scancode` represents one ordinary event.
+/// The input queue sends `Pause` separately because [MS-RDPBCGR] 2.2.8.1.2.2.1 requires four events, including `EXTENDED1`, and a single `Scancode` cannot represent it.
 ///
 /// [MS-RDPBCGR]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/5073f4ed-1e93-45e1-b039-6e30c385867c#section_2.2.8.1.2.2.1
 pub(crate) fn map_key_code(key_code: KeyCode) -> Option<(Scancode, bool)> {

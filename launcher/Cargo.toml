@@ -1,6 +1,6 @@
 [package]
 name = "winrdp-next"
-version = "0.9.1"
+version = "0.10.0-rc.1"
 edition = "2024"
 description = "Win RDP launcher: a native iced window that opens one IronRDP session process per remote desktop"
 license = "AGPL-3.0-only"
@@ -15,14 +15,16 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 rustls = "0.23"
 semver = { version = "1", features = ["serde"] }
 sha2 = "0.10"
-tempfile = "3"
+ironrdp-rdpsnd-native = { path = "../third_party/ironrdp/crates/ironrdp-rdpsnd-native", default-features = false }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "svg", "tokio", "x11", "wayland", "crisp"] }
 oo7 = { version = "0.6", default-features = false, features = ["tokio", "native_crypto"] }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 tokio = { version = "1", features = ["rt", "time", "sync"] }
 uuid = { version = "1", features = ["v4"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "tokio"] }
 zeroize = "1"
 
 [dev-dependencies]

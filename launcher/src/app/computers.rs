@@ -285,6 +285,12 @@ impl App {
     }
 
     pub(super) fn forget_credentials(&mut self, credentials: Credentials, request: Option<u64>) -> Task<Message> {
+        for session in &mut self.sessions {
+            if session.credentials == credentials {
+                session.to_remember = None;
+                session.remembered = false;
+            }
+        }
         Task::perform(self.backend.forget_password(&credentials), move |result| {
             Message::PasswordForgotten {
                 request,
@@ -313,6 +319,9 @@ impl App {
         credentials: &Credentials,
         result: Result<(), String>,
     ) -> Task<Message> {
+        if result.is_ok() {
+            self.refused_passwords.remove(credentials);
+        }
         let Some(request) = request else {
             return match result {
                 Ok(()) => Task::none(),

@@ -8,6 +8,7 @@
 compile_error!("Win RDP targets Linux only.");
 
 mod app;
+mod audio;
 mod backend;
 mod endpoint;
 mod host;

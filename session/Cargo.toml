@@ -1,6 +1,6 @@
 [package]
 name = "winrdp-session"
-version = "0.9.1"
+version = "0.10.0-rc.1"
 edition = "2024"
 description = "Win RDP session window: one IronRDP-powered process per remote desktop"
 license = "AGPL-3.0-only"
@@ -22,19 +22,19 @@ test = false
 default = ["rustls", "wayland", "x11"]
 # Which winit backends the session window identity (`app_id` / `WM_CLASS`) is set on.
 wayland = ["winit/wayland"]
-x11 = ["winit/x11"]
+x11 = ["winit/x11", "dep:x11rb"]
 rustls = ["ironrdp/rustls"]
 native-tls = ["ironrdp/native-tls"]
 
 [dependencies]
-# Our fork (third_party/ironrdp, branch winrdp) of IronRDP, rebased on upstream master.
+# Our fork of IronRDP. The third_party/ironrdp gitlink pins the exact revision.
 ironrdp-daemon = { path = "../third_party/ironrdp/crates/ironrdp-daemon" }
 ironrdp-rpc = { path = "../third_party/ironrdp/crates/ironrdp-rpc" }
-ironrdp = { path = "../third_party/ironrdp/crates/ironrdp", features = ["connector", "cliprdr", "input", "pdu", "client"] }
+ironrdp = { path = "../third_party/ironrdp/crates/ironrdp", features = ["connector", "cliprdr", "input", "pdu", "client", "graphics", "session"] }
 # The client's protocol features, chosen here rather than through `ironrdp/client-all`, which
 # also turns on Windows 365, USB, camera and cloud support this window does not offer.
 # `ironrdp-daemon` turns on Microsoft Entra sign-in and video redirection for itself.
-ironrdp-client = { path = "../third_party/ironrdp/crates/ironrdp-client", features = ["sound", "clipboard", "rdpdr", "smartcard", "gateway", "dvc-pipe-proxy", "dvc-com-plugin", "webauthn", "vmconnect", "location", "udp"] }
+ironrdp-client = { path = "../third_party/ironrdp/crates/ironrdp-client", features = ["parallel-graphics", "sound", "audio-endpoints", "clipboard", "rdpdr", "smartcard", "gateway", "dvc-pipe-proxy", "dvc-com-plugin", "webauthn", "vmconnect", "location", "udp"] }
 ironrdp-cfg = { path = "../third_party/ironrdp/crates/ironrdp-cfg" }
 ironrdp-propertyset = { path = "../third_party/ironrdp/crates/ironrdp-propertyset" }
 ironrdp-rdpfile = { path = "../third_party/ironrdp/crates/ironrdp-rdpfile" }
@@ -55,6 +55,12 @@ tap = "1"
 semver = "1"
 url = "2"
 ab_glyph = "0.2"
+zeroize = "1"
+sha2 = "0.10"
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["xkb"], optional = true }
 
 [package.metadata.cargo-machete]
 # Used only to select `ironrdp-client` features; the code reaches it through `ironrdp::client`.

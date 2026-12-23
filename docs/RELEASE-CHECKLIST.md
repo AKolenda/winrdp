@@ -28,7 +28,9 @@
 
 ## GitHub release
 
-- Keep version fields synchronized; `cargo xtask check-release --tag v0.9.1` validates them.
+- Keep version fields synchronized with `cargo xtask check-release --tag v0.10.0-rc.1`.
+- Mark test builds as prereleases in GitHub. A tag such as `v0.10.0-rc.1`
+  uses the Debian version `0.10.0~rc.1` so the final version can upgrade it.
 - Create and push the release tag only after the desired source is committed in both repos.
 - Run the manual **Prepare draft release** workflow against that tag. It builds the
   package in an Ubuntu 22.04 container, so its dependencies are the oldest supported

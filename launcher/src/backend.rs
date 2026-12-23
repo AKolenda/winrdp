@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -70,21 +71,45 @@ impl From<&Profile> for Credentials {
         }
     }
 }
+impl Credentials {
+    /// Sign-in can finish after another launcher renamed, edited or removed
+    /// the computer. Update only the matching account's timestamp.
+    fn stamp(&self, library: &mut Library) -> bool {
+        let Some(profile) = library.computers.iter_mut().find(|p| p.id == self.profile_id) else {
+            return false;
+        };
+        if profile.address != self.address || profile.username != self.username {
+            return false;
+        }
+        profile.last_connected = crate::library::now_iso();
+        true
+    }
+}
 
 /// Owned requests can wait on the desktop keyring without borrowing the UI or blocking it.
 pub type CredentialFuture<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
 
 pub trait Backend {
     fn load(&mut self) -> Result<Library, String>;
+    fn record_connection(&mut self, account: &Credentials) -> Result<Library, String>;
     /// Saves a computer and returns the new library with the identifier it was saved under.
     fn save_profile(&mut self, profile: Profile) -> Result<(Library, String), String>;
     fn delete_profile(&mut self, id: &str) -> Result<Library, String>;
     fn save_preferences(&mut self, preferences: Preferences) -> Result<Library, String>;
     /// Opens a desktop in its own session window; returns the session identifier.
-    fn launch(&mut self, profile: &Profile, password: &str, fullscreen: bool) -> Result<String, String>;
+    fn launch(
+        &mut self,
+        profile: &Profile,
+        password: &str,
+        fullscreen: bool,
+        audio: &crate::audio::Settings,
+    ) -> Result<String, String>;
     fn poll(&mut self) -> Status;
-    fn kill(&mut self, session: &str);
-    fn kill_all(&mut self);
+    fn disconnect(&mut self, session: &str);
+    fn disconnect_all(&mut self);
+    fn disconnecting(&self) -> bool {
+        false
+    }
     /// The password the user asked to remember for a computer, if any.
     fn saved_password(&mut self, credentials: &Credentials) -> CredentialFuture<Option<Zeroizing<String>>>;
     /// Whether a password is remembered for a computer, without reading it.
@@ -110,8 +135,8 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
 }
 
 /// The session log filter unless `IRONRDP_LOG` says otherwise: connection and transport
-/// events, and the per-second `session perf` line, without the RDP-UDP packet diagnostics.
-const DEFAULT_LOG_FILTER: &str = "info,ironrdp_client=debug";
+/// events. Add `ironrdp_perf=debug` to include per-second session measurements.
+const DEFAULT_LOG_FILTER: &str = "info";
 /// Session logs and status files older than this are deleted when the launcher starts.
 const LOG_RETENTION: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
@@ -119,6 +144,7 @@ pub struct Real {
     store: Store,
     log_dir: PathBuf,
     children: HashMap<String, Child>,
+    closing: HashMap<String, (Child, Instant)>,
 }
 impl Real {
     pub fn new() -> Self {
@@ -130,9 +156,11 @@ impl Real {
             },
             log_dir,
             children: HashMap::new(),
+            closing: HashMap::new(),
         }
     }
     fn change(&mut self, edit: impl FnOnce(&mut Library) -> Result<(), String>) -> Result<Library, String> {
+        let _lock = self.store.edit_lock()?;
         let mut library = self.store.load()?;
         edit(&mut library)?;
         self.store.save(&library)?;
@@ -142,6 +170,14 @@ impl Real {
 impl Backend for Real {
     fn load(&mut self) -> Result<Library, String> {
         self.store.load()
+    }
+    fn record_connection(&mut self, account: &Credentials) -> Result<Library, String> {
+        let _lock = self.store.edit_lock()?;
+        let mut library = self.store.load()?;
+        if account.stamp(&mut library) {
+            self.store.save(&library)?;
+        }
+        Ok(library)
     }
     fn save_profile(&mut self, profile: Profile) -> Result<(Library, String), String> {
         let mut id = String::new();
@@ -163,9 +199,14 @@ impl Backend for Real {
             Ok(())
         })
     }
-    fn launch(&mut self, profile: &Profile, password: &str, fullscreen: bool) -> Result<String, String> {
-        let secret = Zeroizing::new(password.to_owned());
-        if secret.is_empty() || secret.len() > 4096 || secret.contains('\0') {
+    fn launch(
+        &mut self,
+        profile: &Profile,
+        password: &str,
+        fullscreen: bool,
+        audio: &crate::audio::Settings,
+    ) -> Result<String, String> {
+        if password.is_empty() || password.len() > 4096 || password.contains('\0') {
             return Err("Enter an account password, up to 4096 bytes.".into());
         }
         let bin = session_binary()?;
@@ -174,16 +215,43 @@ impl Backend for Real {
         let log = self.log_dir.join(format!("session-{session}.log"));
         let status = status_file(&self.log_dir, &session);
         let _ = fs::remove_file(&status);
-        let mut command = session_command(&bin, profile, &secret, fullscreen, &status, &log);
-        let child = command
+        let mut command = session_command(&bin, profile, fullscreen, audio, &status, &log);
+        let mut child = command
             .spawn()
             .map_err(|e| format!("Could not start the session window: {e}"))?;
+        // The byte length preserves whitespace. Keep the write end private
+        // to the launcher so EOF also signals an unexpected launcher exit.
+        let sent = child.stdin.as_mut().is_some_and(|input| {
+            let length = u16::try_from(password.len()).expect("bounded above");
+            input
+                .write_all(&length.to_be_bytes())
+                .and_then(|()| input.write_all(password.as_bytes()))
+                .is_ok()
+        });
+        if !sent {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Could not pass the account password to the session window.".into());
+        }
         self.children.insert(session.clone(), child);
         Ok(session)
     }
     fn poll(&mut self) -> Status {
         let mut status = Status::default();
         let log_dir = self.log_dir.clone();
+        let now = Instant::now();
+        self.closing.retain(|id, (child, deadline)| {
+            if matches!(child.try_wait(), Ok(None)) {
+                if now >= *deadline {
+                    // The window itself gives the peer two seconds. Only
+                    // force a stuck process, and reap it on a later poll.
+                    let _ = child.kill();
+                }
+                return true;
+            }
+            let _ = fs::remove_file(status_file(&log_dir, id));
+            false
+        });
         self.children.retain(|id, child| match child.try_wait() {
             Ok(Some(exit)) => {
                 let report = read_status(&log_dir, id).and_then(|value| serde_json::from_value(value).ok());
@@ -207,18 +275,21 @@ impl Backend for Real {
         });
         status
     }
-    fn kill(&mut self, session: &str) {
+    fn disconnect(&mut self, session: &str) {
         if let Some(mut child) = self.children.remove(session) {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child.stdin.take());
+            self.closing
+                .insert(session.into(), (child, Instant::now() + Duration::from_secs(3)));
         }
-        let _ = fs::remove_file(status_file(&self.log_dir, session));
     }
-    fn kill_all(&mut self) {
+    fn disconnect_all(&mut self) {
         let ids: Vec<String> = self.children.keys().cloned().collect();
         for id in ids {
-            self.kill(&id);
+            self.disconnect(&id);
         }
+    }
+    fn disconnecting(&self) -> bool {
+        !self.closing.is_empty()
     }
     fn saved_password(&mut self, credentials: &Credentials) -> CredentialFuture<Option<Zeroizing<String>>> {
         Box::pin(crate::keyring::get(credentials.clone()))
@@ -242,13 +313,12 @@ impl Backend for Real {
     }
 }
 
-/// The session process for one connection. Credentials travel by environment (visible only to
-/// this user), never on the command line.
+/// The session process for one connection. Only its private stdin carries the password.
 fn session_command(
     bin: &Path,
     profile: &Profile,
-    password: &str,
     fullscreen: bool,
+    audio: &crate::audio::Settings,
     status: &Path,
     log: &Path,
 ) -> Command {
@@ -257,7 +327,13 @@ fn session_command(
     command
         .env("RDP_HOSTNAME", &profile.address)
         .env("RDP_USERNAME", &profile.username)
-        .env("RDP_PASSWORD", password)
+        .env_remove("RDP_PASSWORD")
+        .arg("--password-stdin")
+        .arg("--launcher-pipe")
+        // Disable legacy graphical sign-in. The NLA handshake still uses TLS.
+        .arg("--no-tls")
+        .arg("--certificate-store")
+        .arg(config_dir().join("certificates"))
         // Reliable RDP-UDP is on by default, offering MS-RDPEUDP version 2, which every
         // Windows host measured answers immediately; graphics (EGFX) are Soft-Synced onto
         // the tunnel and verified rendering. WINRDP_UDP=0 keeps a session on TCP. The
@@ -278,11 +354,19 @@ fn session_command(
             "IRONRDP_LOG",
             std::env::var("IRONRDP_LOG").unwrap_or_else(|_| DEFAULT_LOG_FILTER.into()),
         )
+        .env("WINRDP_ROTATE_LOG", "1")
         .arg("--log-file")
         .arg(log)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Older versions filled in US even when no choice was made. Auto-detect
+    // for those profiles and preserve any distinct per-computer preference.
+    if profile.keyboard_layout != 0x0409 {
+        command
+            .arg("--keyboard-layout")
+            .arg(format!("{:08X}", profile.keyboard_layout));
+    }
     if let Some((width, height)) = parse_resolution(&profile.resolution) {
         // The session opens at this size and keeps it, scaling the picture to the window.
         command
@@ -299,11 +383,24 @@ fn session_command(
     if !profile.clipboard {
         command.args(["--clipboard-type", "disable"]);
     }
-    if !profile.audio {
+    if profile.audio {
+        command
+            .arg("--audio-latency-ms")
+            .arg(audio.buffer.milliseconds().to_string());
+        if let Some(device) = &audio.output {
+            command.arg("--audio-output-device").arg(device);
+        }
+    } else {
         command.arg("--audio-disable");
+    }
+    if profile.multiple_audio_devices && (profile.audio || profile.microphone) {
+        command.arg("--multiple-audio-devices");
     }
     if profile.microphone {
         command.arg("--microphone");
+        if let Some(device) = &audio.input {
+            command.arg("--audio-input-device").arg(device);
+        }
     }
     if profile.printer {
         command.env("WINRDP_PRINTER", "default");
@@ -418,6 +515,10 @@ impl Backend for Demo {
     fn load(&mut self) -> Result<Library, String> {
         Ok(self.library.clone())
     }
+    fn record_connection(&mut self, account: &Credentials) -> Result<Library, String> {
+        account.stamp(&mut self.library);
+        Ok(self.library.clone())
+    }
     fn save_profile(&mut self, profile: Profile) -> Result<(Library, String), String> {
         let id = self.library.upsert(profile)?;
         Ok((self.library.clone(), id))
@@ -430,7 +531,13 @@ impl Backend for Demo {
         self.library.preferences = preferences;
         Ok(self.library.clone())
     }
-    fn launch(&mut self, profile: &Profile, password: &str, fullscreen: bool) -> Result<String, String> {
+    fn launch(
+        &mut self,
+        profile: &Profile,
+        password: &str,
+        fullscreen: bool,
+        _audio: &crate::audio::Settings,
+    ) -> Result<String, String> {
         if password.is_empty() {
             return Err("Enter an account password, up to 4096 bytes.".into());
         }
@@ -458,11 +565,11 @@ impl Backend for Demo {
             .collect();
         status
     }
-    fn kill(&mut self, session: &str) {
+    fn disconnect(&mut self, session: &str) {
         self.live.remove(session);
         self.killed.push(session.into());
     }
-    fn kill_all(&mut self) {
+    fn disconnect_all(&mut self) {
         self.killed.extend(self.live.drain().map(|(session, _)| session));
     }
     fn saved_password(&mut self, credentials: &Credentials) -> CredentialFuture<Option<Zeroizing<String>>> {
@@ -487,14 +594,100 @@ mod tests {
     use super::*;
 
     fn command_for(profile: &Profile) -> Command {
+        command_with_audio(profile, &crate::audio::Settings::default())
+    }
+
+    fn command_with_audio(profile: &Profile, audio: &crate::audio::Settings) -> Command {
         session_command(
             Path::new("winrdp-session"),
             profile,
-            "dummy-test-only",
             false,
+            audio,
             Path::new("session.status.json"),
             Path::new("session.log"),
         )
+    }
+
+    #[test]
+    fn launcher_requires_nla_and_passes_no_password_in_the_environment() {
+        let command = command_for(&Profile::draft());
+        let args = command.get_args().collect::<Vec<_>>();
+        assert!(args.iter().any(|arg| *arg == "--password-stdin"));
+        assert!(args.iter().any(|arg| *arg == "--launcher-pipe"));
+        assert!(args.iter().any(|arg| *arg == "--no-tls"));
+        assert!(args.iter().any(|arg| *arg == "--certificate-store"));
+        assert!(!args.iter().any(|arg| *arg == "--no-credssp" || *arg == "--password"));
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "RDP_PASSWORD" && value.is_none())
+        );
+    }
+
+    #[test]
+    fn legacy_defaults_allow_auto_detection_and_distinct_keyboard_choices_are_kept() {
+        let mut profile = Profile::draft();
+        assert!(!command_for(&profile).get_args().any(|arg| arg == "--keyboard-layout"));
+        profile.keyboard_layout = 0x041a;
+        let command = command_for(&profile);
+        let args = command.get_args().collect::<Vec<_>>();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--keyboard-layout" && pair[1] == "0000041A")
+        );
+    }
+
+    #[test]
+    fn multiple_devices_require_opt_in_and_an_enabled_audio_direction() {
+        let mut profile = Profile::draft();
+        let has = |profile: &Profile, flag: &str| command_for(profile).get_args().any(|argument| argument == flag);
+        assert!(!has(&profile, "--multiple-audio-devices"));
+        profile.multiple_audio_devices = true;
+        assert!(has(&profile, "--multiple-audio-devices"));
+        assert!(!has(&profile, "--microphone"));
+        profile.audio = false;
+        assert!(!has(&profile, "--multiple-audio-devices"));
+        profile.microphone = true;
+        assert!(has(&profile, "--multiple-audio-devices"));
+        assert!(has(&profile, "--microphone"));
+        assert!(has(&profile, "--audio-disable"));
+    }
+
+    #[test]
+    fn audio_device_choices_only_apply_to_enabled_directions() {
+        let audio = crate::audio::Settings {
+            input: Some("alsa:microphone".into()),
+            output: Some("alsa:headphones".into()),
+            buffer: crate::audio::Buffer::Long,
+        };
+        let mut profile = Profile::draft();
+        let command = command_with_audio(&profile, &audio);
+        let args = command.get_args().collect::<Vec<_>>();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--audio-output-device", "alsa:headphones"])
+        );
+        assert!(args.windows(2).any(|pair| pair == ["--audio-latency-ms", "200"]));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| *arg == "--microphone" || *arg == "--audio-input-device")
+        );
+
+        profile.audio = false;
+        profile.microphone = true;
+        let command = command_with_audio(&profile, &audio);
+        let args = command.get_args().collect::<Vec<_>>();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--audio-input-device", "alsa:microphone"])
+        );
+        assert!(args.iter().any(|arg| *arg == "--microphone"));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| *arg == "--audio-output-device" || *arg == "--audio-latency-ms")
+        );
     }
 
     #[test]

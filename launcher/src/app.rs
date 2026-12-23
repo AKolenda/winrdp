@@ -6,6 +6,7 @@ mod computers;
 mod connections;
 #[cfg(test)]
 mod host_tests;
+mod hosting;
 mod model;
 mod updates;
 pub use updates::State as UpdateState;
@@ -16,6 +17,7 @@ pub use model::{
 };
 use model::{Confirmed, HostPanel, Secret, Toast};
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
@@ -44,6 +46,8 @@ pub struct App {
     pub page: Page,
     /// The Settings explanations unfolded right now.
     pub details: Vec<Details>,
+    pub audio_devices: crate::audio::Devices,
+    pub audio_busy: bool,
     // Quick connect
     pub computer_box: String,
     pub chosen: Option<String>,
@@ -57,6 +61,8 @@ pub struct App {
     pub pending: Option<String>,
     pub filter: String,
     pub sessions: Vec<Session>,
+    /// Do not automatically resubmit a refused keyring entry in this launcher.
+    refused_passwords: HashSet<Credentials>,
     /// Open dialogs, topmost last.
     pub dialogs: Vec<Dialog>,
     pub toast: Option<Toast>,
@@ -112,6 +118,8 @@ impl App {
             user: std::env::var("USER").unwrap_or_default(),
             page: Page::Quick,
             details: Vec::new(),
+            audio_devices: crate::audio::Devices::default(),
+            audio_busy: false,
             computer_box: String::new(),
             chosen: None,
             quick_query: String::new(),
@@ -121,6 +129,7 @@ impl App {
             draft_options: ConnectionOptions::default(),
             filter: String::new(),
             sessions: Vec::new(),
+            refused_passwords: HashSet::new(),
             dialogs: Vec::new(),
             toast: None,
             toast_seq: 0,
@@ -199,8 +208,12 @@ impl App {
     }
     fn quit(&mut self) -> Task<Message> {
         self.quitting = true;
-        self.backend.kill_all();
-        iced::exit()
+        self.backend.disconnect_all();
+        if self.backend.disconnecting() {
+            Task::none()
+        } else {
+            iced::exit()
+        }
     }
 
     // ---------- settings ----------
@@ -225,10 +238,33 @@ impl App {
             operation::focus(Id::new(field)),
         ])
     }
+    fn refresh_audio(&mut self) -> Task<Message> {
+        if self.audio_busy {
+            return Task::none();
+        }
+        self.audio_busy = true;
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(crate::audio::Devices::discover)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::AudioDevices,
+        )
+    }
+
+    fn save_audio(&mut self, edit: impl FnOnce(&mut crate::audio::Settings)) -> Task<Message> {
+        match self.save_preferences(|preferences| edit(&mut preferences.audio)) {
+            Ok(()) => Task::none(),
+            Err(error) => self.notify(error),
+        }
+    }
+
     fn refresh_host(&mut self) -> Task<Message> {
         if self.host.busy {
             return Task::none();
         }
+        self.host.hide_sign_in();
         self.host.busy = true;
         Task::perform(
             async { tokio::task::spawn_blocking(host::status).await.unwrap_or_default() },
@@ -242,6 +278,7 @@ impl App {
         }
         let password = std::mem::take(&mut self.host.pass);
         let mode = self.host.mode.unwrap_or_default();
+        self.host.hide_sign_in();
         self.host.busy = true;
         Task::perform(
             async move {
@@ -254,9 +291,14 @@ impl App {
             Message::HostEnabled,
         )
     }
-    fn host_loaded(&mut self, status: host::Status) {
+    fn host_loaded(&mut self, mut status: host::Status) {
         self.host.busy = false;
-        if self.host.mode.is_none() {
+        self.host.shortcut_microphone = false;
+        self.host.selected_address = self.host.selected_address.filter(|ip| status.addresses.contains(ip));
+        status.address = self.host.selected_address.or(status.address);
+        if status.mirror_only && !status.sharing {
+            self.host.mode = Some(host::Mode::Mirror);
+        } else if self.host.mode.is_none() || status.sharing {
             self.host.mode = Some(if status.extend {
                 host::Mode::Extend
             } else {
@@ -264,12 +306,28 @@ impl App {
             });
         }
         if self.host.user.is_empty() {
-            self.host.user = self.user.clone();
+            self.host.user = if self.user.trim().chars().count() >= 2 {
+                self.user.clone()
+            } else {
+                "desktop".into()
+            };
+        }
+        if status.credentials || status.sharing || status.sign_in_error.is_some() {
+            self.host.pass = Secret::default();
         }
         self.host.status = Some(status);
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.quitting {
+            if matches!(message, Message::Tick) {
+                let _ = self.backend.poll();
+                if !self.backend.disconnecting() {
+                    return iced::exit();
+                }
+            }
+            return Task::none();
+        }
         match message {
             Message::UpdateInstalled(result) => {
                 self.updates.state = match result {
@@ -305,13 +363,7 @@ impl App {
                 self.window = id;
                 Task::none()
             }
-            Message::Tick => {
-                if self.quitting {
-                    Task::none()
-                } else {
-                    self.poll()
-                }
-            }
+            Message::Tick => self.poll(),
             Message::Drag => self.window.map_or_else(Task::none, window::drag),
             Message::DragResize(direction) => self
                 .window
@@ -564,14 +616,24 @@ impl App {
                 }
             }
             Message::CloseDialog => {
+                self.host.shortcut_microphone = false;
+                self.host.hide_sign_in();
+                self.host.pass = Secret::default();
                 self.dialogs.pop();
                 Task::none()
+            }
+            Message::OpenSharing => {
+                if !self.dialogs.is_empty() {
+                    return Task::none();
+                }
+                self.dialogs.push(Dialog::Sharing);
+                self.refresh_host()
             }
             Message::OpenSettings => {
                 if !self.dialogs.iter().any(|d| matches!(d, Dialog::Settings)) {
                     self.dialogs.push(Dialog::Settings);
                 }
-                self.refresh_host()
+                Task::batch([self.refresh_host(), self.refresh_audio()])
             }
             Message::ToggleDetails(details) => {
                 if let Some(i) = self.details.iter().position(|d| *d == details) {
@@ -585,13 +647,74 @@ impl App {
                 Ok(()) => Task::none(),
                 Err(error) => self.notify(error),
             },
+            Message::RefreshAudio => self.refresh_audio(),
+            Message::AudioDevices(devices) => {
+                self.audio_busy = false;
+                self.audio_devices = devices;
+                Task::none()
+            }
+            Message::AudioOutput(id) => self.save_audio(|audio| audio.output = id),
+            Message::AudioInput(id) => self.save_audio(|audio| audio.input = id),
+            Message::AudioBuffer(buffer) => self.save_audio(|audio| audio.buffer = buffer),
+            Message::LoginSwitch(on) => self.login_switch(on),
+            Message::LoginChanged(on, Ok(status)) => self.login_changed(on, status),
+            Message::HostReveal(target) => self.show_sign_in(target),
+            Message::HostRevealed(id, target, result) => self.sign_in_loaded(id, target, result),
+            Message::HostHide(id) => {
+                if self.host.reveal_id == id {
+                    self.host.hide_sign_in();
+                }
+                Task::none()
+            }
+            Message::HostFocus(focused) => {
+                self.host.unfocused = !focused;
+                if !focused {
+                    self.command_held = false;
+                    self.host.shortcut_microphone = false;
+                }
+                // A system authorization prompt temporarily takes focus.
+                // Never leave a visible password behind another window.
+                if !focused && self.host.revealed.is_some() {
+                    self.host.hide_sign_in();
+                }
+                Task::none()
+            }
+            Message::HostAddress(ip) => {
+                if !self.host.busy
+                    && let Some(status) = self.host.status.as_mut()
+                    && status.addresses.contains(&ip)
+                {
+                    self.host.selected_address = Some(ip);
+                    status.address = Some(ip);
+                }
+                Task::none()
+            }
+            Message::HostCopyAddress(_) if self.host.busy => Task::none(),
+            Message::HostCopyAddress(target) => self
+                .host
+                .status
+                .as_ref()
+                .and_then(|s| s.endpoint(target))
+                .map_or_else(Task::none, iced::clipboard::write),
+            Message::HostShortcutMicrophone(request) => {
+                self.host.shortcut_microphone = request
+                    && !self.host.busy
+                    && !self.host.unfocused
+                    && self
+                        .host
+                        .status
+                        .as_ref()
+                        .is_some_and(|s| s.offers_microphone(host::Target::Desktop));
+                Task::none()
+            }
+            Message::HostSaveShortcut(target) => self.save_shortcut(target),
             Message::HostRefresh => self.refresh_host(),
-            Message::HostLoaded(status) => {
+            Message::HostLoaded(status) | Message::HostConfigured(Ok(status)) => {
                 self.host_loaded(status);
                 Task::none()
             }
             Message::HostEnabled(Ok(status)) => {
-                let on = status.sharing;
+                let on = status.desktop.is_some();
                 self.host_loaded(status);
                 self.notify(if on {
                     "Sharing is on. Windows can connect to this desktop."
@@ -611,7 +734,10 @@ impl App {
                     "Sharing is off."
                 })
             }
-            Message::HostEnabled(Err(e)) | Message::HostDisabled(Err(e)) => {
+            Message::HostEnabled(Err(e))
+            | Message::HostDisabled(Err(e))
+            | Message::HostConfigured(Err(e))
+            | Message::LoginChanged(_, Err(e)) => {
                 self.host.busy = false;
                 Task::batch([self.notify(e), self.refresh_host()])
             }
@@ -626,6 +752,7 @@ impl App {
                     if !status.sharing {
                         return Task::none();
                     }
+                    self.host.hide_sign_in();
                     self.host.busy = true;
                     return Task::perform(
                         async {
@@ -636,24 +763,37 @@ impl App {
                         Message::HostDisabled,
                     );
                 }
-                if status.sharing {
+                if !status.can_enable() {
                     return Task::none();
                 }
                 if !status.credentials {
-                    return operation::focus(Id::new(HOST_USER));
+                    return self.update(Message::HostSubmit);
                 }
                 self.enable_host(String::new())
             }
             Message::HostMode(mode) => {
-                // A pending disable still has the previous "sharing on" status.
-                // Starting an enable here could undo the user's shutdown request.
-                if self.host.busy {
+                if self.host.busy
+                    || self.host.mode == Some(mode)
+                    || (mode == host::Mode::Extend && self.host.status.as_ref().is_some_and(|s| s.mirror_only))
+                {
                     return Task::none();
                 }
-                self.host.mode = Some(mode);
-                let status = self.host.status.clone().unwrap_or_default();
-                if status.sharing && status.credentials {
-                    self.enable_host(String::new())
+                if self.host.status.as_ref().is_some_and(|s| s.sharing) {
+                    self.configure_desktop(move || host::set_mode(mode))
+                } else {
+                    self.host.mode = Some(mode);
+                    Task::none()
+                }
+            }
+            Message::HostControl(allow) => {
+                if self
+                    .host
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.desktop.as_ref())
+                    .is_some_and(|l| l.view_only == allow)
+                {
+                    self.configure_desktop(move || host::set_control(allow))
                 } else {
                     Task::none()
                 }
@@ -668,7 +808,7 @@ impl App {
             }
             Message::HostSubmit => {
                 let user = self.host.user.trim().to_owned();
-                if self.host.busy || !self.host.needs_credentials() || user.is_empty() || self.host.pass.is_empty() {
+                if self.host.busy || !self.host.needs_credentials() || user.is_empty() {
                     return Task::none();
                 }
                 self.enable_host(user)
@@ -697,15 +837,16 @@ impl App {
     fn key(&mut self, key: Key, modifiers: keyboard::Modifiers) -> Task<Message> {
         match key.as_ref() {
             Key::Named(Named::Escape) => {
-                if self.dialogs.pop().is_none() {
-                    if self.page != Page::Quick {
-                        return self.show_page(Page::Quick);
-                    }
-                    if self.options_open {
-                        self.options_open = false;
-                    } else {
-                        self.quick_query.clear();
-                    }
+                if !self.dialogs.is_empty() {
+                    return self.update(Message::CloseDialog);
+                }
+                if self.page != Page::Quick {
+                    return self.show_page(Page::Quick);
+                }
+                if self.options_open {
+                    self.options_open = false;
+                } else {
+                    self.quick_query.clear();
                 }
                 Task::none()
             }
@@ -726,7 +867,7 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
-            if self.sessions.is_empty() {
+            if self.sessions.is_empty() && !self.backend.disconnecting() {
                 Subscription::none()
             } else {
                 iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick)
@@ -736,7 +877,8 @@ impl App {
                 iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                     Some(Message::CommandHeld(modifiers.command()))
                 }
-                iced::Event::Window(window::Event::Unfocused) => Some(Message::CommandHeld(false)),
+                iced::Event::Window(window::Event::Unfocused) => Some(Message::HostFocus(false)),
+                iced::Event::Window(window::Event::Focused) => Some(Message::HostFocus(true)),
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                     Some(Message::Key(key, modifiers))
                 }

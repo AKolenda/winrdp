@@ -83,13 +83,21 @@ pub(super) fn check_row<'a>(
         .into()
 }
 
-/// The same connection controls appear in the compact window and the computer editor.
-/// Returning individual rows lets each form keep its own spacing and other fields.
+pub(super) fn audio_devices_label(options: ConnectionOptions) -> Option<&'static str> {
+    match (options.audio, options.microphone) {
+        (true, true) => Some("Let Windows use any speaker or microphone"),
+        (false, true) => Some("Let Windows use any microphone"),
+        (true, false) => Some("Let Windows use any speaker"),
+        (false, false) => None,
+    }
+}
+
+/// The computer editor lists a full description of each option.
 pub(super) fn connection_options<'a>(
     tokens: Tokens,
     options: ConnectionOptions,
     on_change: fn(ConnectionOption, bool) -> Message,
-) -> [Element<'a>; 5] {
+) -> impl Iterator<Item = Element<'a>> {
     [
         ("Open full screen", ConnectionOption::Fullscreen, options.fullscreen),
         ("Share the clipboard", ConnectionOption::Clipboard, options.clipboard),
@@ -100,12 +108,19 @@ pub(super) fn connection_options<'a>(
             options.microphone,
         ),
         (
+            audio_devices_label(options).unwrap_or_default(),
+            ConnectionOption::MultipleAudioDevices,
+            options.multiple_audio_devices,
+        ),
+        (
             "Offer my printer to the remote computer",
             ConnectionOption::Printer,
             options.printer,
         ),
     ]
-    .map(|(label, option, enabled)| check_row(tokens, label, enabled, move |value| on_change(option, value)))
+    .into_iter()
+    .filter(|(label, _, _)| !label.is_empty())
+    .map(move |(label, option, enabled)| check_row(tokens, label, enabled, move |value| on_change(option, value)))
 }
 /// One entry of the resolution list: a fixed desktop size, or `None` to follow the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

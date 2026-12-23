@@ -72,12 +72,36 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: package
-      - name: Install with apt and start both programs
+      - name: Install with apt and check versions
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install --yes ./winrdp-next_*_amd64.deb
           winrdp-next --version
           winrdp-session --version
+      - name: Check that both installed programs can open a window
+        run: |
+          # Check these before the test tools can pull them in as dependencies.
+          for library in libxi6 libxkbcommon-x11-0; do
+            test "$(dpkg-query -W -f='${Status}' "$library")" = 'install ok installed'
+          done
+          DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends xvfb xauth xdotool
+          xvfb-run -a -s '-screen 0 1366x768x24 -nolisten tcp' sh -eu <<'CHECK'
+          home=$(mktemp -d)
+          trap 'rm -rf -- "$home"' EXIT
+          export HOME="$home" XDG_RUNTIME_DIR="$home"
+          check_window() (
+            echo "Waiting for $1 to open a window"
+            "$@" &
+            pid=$!
+            trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+            timeout 20 xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Win RDP$'
+            sleep 1
+            kill -0 "$pid"
+          )
+          check_window winrdp-next
+          # RPC mode opens the session window without logging in to a desktop.
+          check_window winrdp-session --rpc --rpc-endpoint "$home/session.sock"
+          CHECK
 
   draft:
     needs: [package, install]
@@ -103,4 +127,7 @@ jobs:
           awk -v heading="# Win RDP $version" '$0 == heading { keep = 1; next } keep && /^# / { exit } keep' \
             docs/RELEASE-NOTES.md > notes.md
           test -s notes.md
-          gh release create "$RELEASE_TAG" --verify-tag --draft --title "Win RDP $RELEASE_TAG" --notes-file notes.md dist/*
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+          gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease="$prerelease" \
+            --title "Win RDP $RELEASE_TAG" --notes-file notes.md dist/*

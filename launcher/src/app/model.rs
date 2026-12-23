@@ -28,6 +28,7 @@ pub struct ConnectionOptions {
     pub clipboard: bool,
     pub audio: bool,
     pub microphone: bool,
+    pub multiple_audio_devices: bool,
     pub printer: bool,
     /// A fixed desktop size; `None` follows the window.
     pub resolution: Option<(u16, u16)>,
@@ -40,6 +41,7 @@ impl Default for ConnectionOptions {
             clipboard: true,
             audio: true,
             microphone: false,
+            multiple_audio_devices: false,
             printer: false,
             resolution: None,
         }
@@ -52,6 +54,7 @@ impl ConnectionOptions {
             clipboard: p.clipboard,
             audio: p.audio,
             microphone: p.microphone,
+            multiple_audio_devices: p.multiple_audio_devices && (p.audio || p.microphone),
             printer: p.printer,
             resolution: parse_resolution(&p.resolution),
         }
@@ -61,6 +64,7 @@ impl ConnectionOptions {
         p.clipboard = self.clipboard;
         p.audio = self.audio;
         p.microphone = self.microphone;
+        p.multiple_audio_devices = self.multiple_audio_devices && (self.audio || self.microphone);
         p.printer = self.printer;
         p.resolution = format_resolution(self.resolution);
     }
@@ -69,8 +73,23 @@ impl ConnectionOptions {
         match option {
             ConnectionOption::Fullscreen => self.fullscreen = enabled,
             ConnectionOption::Clipboard => self.clipboard = enabled,
-            ConnectionOption::Audio => self.audio = enabled,
-            ConnectionOption::Microphone => self.microphone = enabled,
+            ConnectionOption::Audio | ConnectionOption::Microphone => {
+                let direction = match option {
+                    ConnectionOption::Audio => &mut self.audio,
+                    _ => &mut self.microphone,
+                };
+                // Choosing all speakers must never carry over to newly enabled microphones.
+                if enabled && !*direction {
+                    self.multiple_audio_devices = false;
+                }
+                *direction = enabled;
+                if !self.audio && !self.microphone {
+                    self.multiple_audio_devices = false;
+                }
+            }
+            ConnectionOption::MultipleAudioDevices => {
+                self.multiple_audio_devices = enabled && (self.audio || self.microphone);
+            }
             ConnectionOption::Printer => self.printer = enabled,
         }
     }
@@ -81,6 +100,7 @@ pub enum ConnectionOption {
     Clipboard,
     Audio,
     Microphone,
+    MultipleAudioDevices,
     Printer,
 }
 
@@ -90,7 +110,7 @@ pub enum SessionState {
     Connected,
 }
 /// A desktop open in its own session window.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Session {
     pub id: String,
     pub name: String,
@@ -100,6 +120,8 @@ pub struct Session {
     pub(super) stamped: bool,
     pub(super) credentials: Credentials,
     pub(super) remembered: bool,
+    /// Held only for an explicit request to save after successful sign-in.
+    pub(super) to_remember: Option<Secret>,
 }
 impl Session {
     pub fn address(&self) -> &str {
@@ -173,7 +195,7 @@ pub struct PasswordForm {
     pub error: Option<String>,
     pub password: Secret,
     pub fullscreen: bool,
-    /// Keep the password in the keyring once the connection starts.
+    /// Keep the password in the keyring once the desktop connects.
     pub remember: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -195,6 +217,7 @@ pub enum Dialog {
     Computer(ComputerForm),
     Password(PasswordForm),
     Confirm(Confirm),
+    Sharing,
     Settings,
 }
 
@@ -205,13 +228,21 @@ pub struct HostPanel {
     pub user: String,
     pub pass: Secret,
     pub busy: bool,
+    pub revealed: Option<(host::Target, host::SignIn)>,
+    pub shortcut_microphone: bool,
+    pub(super) selected_address: Option<std::net::Ipv4Addr>,
+    pub(super) reveal_id: u64,
+    pub(super) unfocused: bool,
 }
 impl HostPanel {
-    /// Sharing needs a name and password before it can be switched on.
+    pub fn hide_sign_in(&mut self) {
+        self.revealed = None;
+        self.reveal_id = self.reveal_id.wrapping_add(1);
+    }
+
+    /// A blank password asks GNOME to store a fresh generated sign-in.
     pub fn needs_credentials(&self) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|s| s.available && !s.sharing && !s.credentials)
+        self.status.as_ref().is_some_and(|s| s.can_enable() && !s.credentials)
     }
 }
 
@@ -288,6 +319,7 @@ pub enum Message {
     },
     ConfirmYes,
     CloseDialog,
+    OpenSharing,
     OpenSettings,
     CheckUpdates,
     UpdatesChecked(Result<semver::Version, String>),
@@ -298,6 +330,11 @@ pub enum Message {
     Restart,
     ToggleDetails(Details),
     SetDark(bool),
+    RefreshAudio,
+    AudioDevices(crate::audio::Devices),
+    AudioOutput(Option<String>),
+    AudioInput(Option<String>),
+    AudioBuffer(crate::audio::Buffer),
     // hosting
     HostRefresh,
     HostLoaded(host::Status),
@@ -305,9 +342,21 @@ pub enum Message {
     HostDisabled(Result<host::Status, String>),
     HostSwitch(bool),
     HostMode(host::Mode),
+    HostControl(bool),
+    HostConfigured(Result<host::Status, String>),
     HostUser(String),
     HostPass(Secret),
     HostSubmit,
+    LoginSwitch(bool),
+    LoginChanged(bool, Result<host::Status, String>),
+    HostReveal(host::Target),
+    HostRevealed(u64, host::Target, Result<host::SignIn, String>),
+    HostHide(u64),
+    HostFocus(bool),
+    HostAddress(std::net::Ipv4Addr),
+    HostCopyAddress(host::Target),
+    HostShortcutMicrophone(bool),
+    HostSaveShortcut(host::Target),
     HostOpenSettings,
     Notify(String),
     DismissToast,

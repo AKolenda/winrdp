@@ -257,8 +257,10 @@ mod tests {
             assert!(!super::has(key.clone()).await.unwrap());
             let keyring = oo7::Keyring::new().await.unwrap();
             let legacy_attributes = [("application", "io.winrdp.Next"), ("computer", key.profile_id.as_str())];
+            // The legacy attributes are a subset of every endpoint for this profile.
+            // Asking Secret Service to replace matches can erase an endpoint in the fixture.
             keyring
-                .create_item("Legacy test", &legacy_attributes, oo7::Secret::text("old"), true)
+                .create_item("Legacy test", &legacy_attributes, oo7::Secret::text("old"), false)
                 .await
                 .unwrap();
             assert!(
@@ -289,10 +291,13 @@ mod tests {
             let mut account = key.clone();
             account.username = "someone-else".into();
             assert!(super::get(account).await.unwrap().is_none());
+            assert!(super::get(moved.clone()).await.unwrap().is_some());
             keyring
-                .create_item("Legacy test", &legacy_attributes, oo7::Secret::text("old"), true)
+                .create_item("Legacy test", &legacy_attributes, oo7::Secret::text("old"), false)
                 .await
                 .unwrap();
+            assert!(super::get(moved.clone()).await.unwrap().is_some());
+            assert!(super::get(key.clone()).await.unwrap().is_some());
             super::delete(key.clone()).await.unwrap();
             assert_eq!(super::get(key.clone()).await.unwrap(), None);
             assert!(super::legacy_items(&keyring, &key).await.unwrap().is_empty());

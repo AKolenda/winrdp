@@ -21,13 +21,21 @@ use crate::util::{self, TempDir};
 
 /// The version the package is built as; check-release keeps it equal to the
 /// crates' versions and the AppStream release.
-pub const VERSION: &str = "0.9.1";
+pub const VERSION: &str = "0.10.0-rc.1";
+
+/// A Debian revision after a hyphen sorts *after* the final release.
+/// Use a tilde for the SemVer prerelease so apt can upgrade RC users.
+fn debian_version(version: &str) -> String {
+    version.replacen('-', "~", 1)
+}
 
 const MAINTAINER: &str = "Win RDP project <build@localhost>";
 
 const DESCRIPTION: &str = "Win RDP desktop client for Linux
  Rust-powered IronRDP sessions, each in its own window, from a native launcher.
- This package installs a client only; it does not enable an RDP host service.
+ Optional GNOME desktop sharing and Remote Login require explicit setup.
+ If GDM and the system RDP service both start, GDM starts first.
+ Installing this package does not enable sharing or open firewall ports.
 ";
 
 const POSTINST: &str = "#!/bin/sh
@@ -43,6 +51,7 @@ pub fn file_name(arch: &str) -> String {
 #[derive(Serialize)]
 struct Report<'a> {
     version: &'a str,
+    debian_version: &'a str,
     architecture: &'a str,
     depends: &'a str,
     sha256: &'a str,
@@ -91,9 +100,13 @@ pub fn package(root: &Path, launcher: &Path, session: &Path, out: &Path) -> Resu
         let digest = util::hex(&Md5::digest(&contents));
         writeln!(md5sums, "{digest}  {}", relative.display()).expect("writing to a String cannot fail");
     }
+    let version = debian_version(VERSION);
     let control = format!(
-        "Package: winrdp-next\nVersion: {VERSION}\nArchitecture: {arch}\nSection: net\nPriority: optional\n\
-         Maintainer: {MAINTAINER}\nInstalled-Size: {}\nDepends: {depends}\nDescription: {DESCRIPTION}",
+        "Package: winrdp-next\nVersion: {version}\nArchitecture: {arch}\nSection: net\nPriority: optional\n\
+         Maintainer: {MAINTAINER}\nInstalled-Size: {}\nDepends: {depends}\n\
+         Recommends: libglib2.0-bin, openssl, xdg-user-dirs\n\
+         Suggests: gnome-remote-desktop, gnome-control-center, gnome-keyring, iproute2\n\
+         Description: {DESCRIPTION}",
         size / 1024
     );
     stage.write("DEBIAN/control", control.as_bytes(), 0o644)?;
@@ -113,6 +126,7 @@ pub fn package(root: &Path, launcher: &Path, session: &Path, out: &Path) -> Resu
     let sha256 = util::sha256_hex(&fs::read(&destination)?);
     let report = Report {
         version: VERSION,
+        debian_version: &version,
         architecture: arch,
         depends: &depends,
         sha256: &sha256,
@@ -139,6 +153,10 @@ fn stage_files(root: &Path, stage: &Stage) -> Result<()> {
     let icons = "usr/share/icons/hicolor";
     let docs = "usr/share/doc/winrdp-next";
     for (source, target) in [
+        (
+            "packaging/60-winrdp.conf",
+            "usr/lib/systemd/system/gnome-remote-desktop.service.d/60-winrdp.conf",
+        ),
         (
             "packaging/io.winrdp.Next.desktop",
             "usr/share/applications/io.winrdp.Next.desktop",
@@ -192,8 +210,9 @@ fn depends(temp: &Path, stage: &Stage, binaries: &[PathBuf], arch: &str) -> Resu
              Package: winrdp-next\nArchitecture: any\nDescription: Win RDP desktop client\n"
         ),
     )?;
+    let version = debian_version(VERSION);
     let control = format!(
-        "Package: winrdp-next\nVersion: {VERSION}\nArchitecture: {arch}\nMaintainer: {MAINTAINER}\n\
+        "Package: winrdp-next\nVersion: {version}\nArchitecture: {arch}\nMaintainer: {MAINTAINER}\n\
          Description: Win RDP desktop client\n"
     );
     stage.write("DEBIAN/control", control.as_bytes(), 0o644)?;
@@ -217,22 +236,24 @@ fn depends(temp: &Path, stage: &Stage, binaries: &[PathBuf], arch: &str) -> Resu
         .filter_map(|clause| clause.split_whitespace().next())
         .collect();
     let opened = dlopen_dependencies(binaries)?;
-    // The session's connection bar falls back to DejaVu Sans when no desktop font is found.
-    let depends = [
-        shlibs,
-        "fonts-dejavu-core",
-        "ca-certificates",
+    Ok(runtime_dependencies(shlibs, &declared, &opened))
+}
+
+fn runtime_dependencies(shlibs: &str, declared: &BTreeSet<&str>, opened: &BTreeMap<String, String>) -> String {
+    // XKB is loaded after creating an X11 window. A build sysroot can provide
+    // it even when the packager's loader cache has no entry for the library.
+    let mut packages: BTreeSet<_> = opened.keys().map(String::as_str).collect();
+    packages.extend([
         "apt",
+        "ca-certificates",
+        "fonts-dejavu-core",
+        "libxkbcommon-x11-0",
         "pkexec | policykit-1",
-    ]
-    .into_iter()
-    .chain(
-        opened
-            .keys()
-            .map(String::as_str)
-            .filter(|name| !declared.contains(name)),
-    );
-    Ok(depends.collect::<Vec<_>>().join(", "))
+    ]);
+    std::iter::once(shlibs)
+        .chain(packages.into_iter().filter(|name| !declared.contains(name)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Reject a stale or unrelated executable before staging a package.
@@ -317,7 +338,7 @@ fn dlopen_dependencies(binaries: &[PathBuf]) -> Result<BTreeMap<String, String>>
             }
             let Some(path) = cache.get(&soname) else {
                 println!(
-                    "Note: {soname} is named in {} but not installed here, so it is not declared.",
+                    "Note: {soname} is named in {} but is absent from the system loader cache.",
                     binary.display()
                 );
                 continue;
@@ -357,16 +378,20 @@ fn loader_cache() -> Result<BTreeMap<String, PathBuf>> {
 
 /// Every `lib<name>.so.<major>` in a binary: the names it may pass to dlopen.
 fn sonames(binary: &[u8]) -> BTreeSet<String> {
+    // A Linux library filename fits in one path component. Include one
+    // extra byte to distinguish a 255-byte name from a longer digit run.
+    const MAX_FILENAME: usize = 255;
     let mut found = BTreeSet::new();
     let mut rest = binary;
     while let Some(start) = rest.windows(3).position(|window| window == b"lib") {
         let candidate = &rest[start..];
-        let length = soname_length(candidate);
-        if let Some(length) = length {
+        let prefix = &candidate[..candidate.len().min(MAX_FILENAME + 1)];
+        if let Some(length) = soname_length(prefix).filter(|&len| len <= MAX_FILENAME) {
             found.insert(String::from_utf8_lossy(&candidate[..length]).into_owned());
         }
-        // Without a match, all of "lib" can be skipped: it cannot start again inside itself.
-        rest = &candidate[length.unwrap_or(3)..];
+        // A preceding symbol can start with "lib" and share the same
+        // string table entry. Keep looking inside that apparent match.
+        rest = &candidate[3..];
     }
     found
 }
@@ -476,6 +501,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn apt_can_upgrade_to_a_candidate_and_then_to_the_final_release() {
+        assert_eq!(debian_version("0.10.0"), "0.10.0");
+        let rc = debian_version("0.10.0-rc.1");
+        assert_eq!(rc, "0.10.0~rc.1");
+        for (before, after) in [("0.9.1", rc.as_str()), (rc.as_str(), "0.10.0")] {
+            assert!(
+                Command::new("dpkg")
+                    .args(["--compare-versions", before, "lt", after])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+
+    #[test]
     fn binary_versions_must_match_exactly() {
         let scratch = TempDir::new("winrdp-package-version").unwrap();
         let binary = scratch.path().join("report-version");
@@ -490,6 +531,27 @@ mod tests {
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(check_version(&binary, &expected).is_ok(), accepted, "{reported}");
         }
+    }
+
+    #[test]
+    fn a_sysroot_build_still_installs_x11_keyboard_support_once() {
+        let shlibs = "libc6 (>= 2.34)";
+        let linked = BTreeSet::from(["libc6"]);
+        let missing = runtime_dependencies(shlibs, &linked, &BTreeMap::new());
+        assert_eq!(
+            missing,
+            "libc6 (>= 2.34), apt, ca-certificates, fonts-dejavu-core, libxkbcommon-x11-0, pkexec | policykit-1"
+        );
+        let found = BTreeMap::from([("libxkbcommon-x11-0".to_owned(), "libxkbcommon-x11.so.0".to_owned())]);
+        assert_eq!(runtime_dependencies(shlibs, &linked, &found), missing);
+    }
+
+    #[test]
+    fn finds_libxi_after_concatenated_x11_symbol_names() {
+        // Rust can place the Xlib symbol table directly before a dlopen name.
+        let binary = format!("lib{}libXi.so.6\0", "ControlsXkbIgnoreExtension".repeat(180));
+        assert_eq!(sonames(binary.as_bytes()), BTreeSet::from(["libXi.so.6".to_owned()]));
+        assert!(sonames(b"libControlslibXi.so.6\0").contains("libXi.so.6"));
     }
 
     #[test]

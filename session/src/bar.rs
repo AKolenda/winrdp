@@ -61,12 +61,48 @@ pub struct ConnectionBar {
     /// When an unpinned bar slides away, if the pointer stays off it.
     hide_at: Option<Instant>,
     hover: Option<Hit>,
+    natural_width: usize,
+    cached: Option<Raster>,
+}
+
+/// Opaque pixels for a full-size bar, with coverage for the partly
+/// transparent corners. The desktop behind the bar is never cached.
+struct Raster {
+    pinned: bool,
+    hover: Option<Hit>,
+    pixels: Vec<u32>,
+    corners: Vec<Corner>,
+}
+
+struct Corner {
+    x: usize,
+    y: usize,
+    body: f32,
+    border: f32,
+}
+
+impl Raster {
+    fn paint(&self, pixels: &mut [u32], stride: usize, left: usize, width: usize) {
+        let mut corners = self.corners.iter().peekable();
+        for (y, source) in self.pixels.chunks_exact(width).enumerate() {
+            let start = y * stride + left;
+            let row = &mut pixels[start..start + width];
+            let mut cursor = 0;
+            while let Some(corner) = corners.next_if(|c| c.y == y) {
+                let x = corner.x;
+                row[cursor..x].copy_from_slice(&source[cursor..x]);
+                row[x] = blend(blend(row[x], BACKGROUND, corner.body), BORDER, corner.border);
+                cursor = x + 1;
+            }
+            row[cursor..].copy_from_slice(&source[cursor..]);
+        }
+    }
 }
 
 impl ConnectionBar {
     pub fn new(title: String) -> Self {
         let font = load_font();
-        Self {
+        let mut bar = Self {
             font,
             title,
             transport: String::new(),
@@ -74,11 +110,26 @@ impl ConnectionBar {
             revealed: true,
             hide_at: None,
             hover: None,
-        }
+            natural_width: 0,
+            cached: None,
+        };
+        bar.update_layout();
+        bar
     }
 
     pub fn set_transport(&mut self, label: &str) {
-        self.transport = label.to_owned();
+        if label != self.transport {
+            label.clone_into(&mut self.transport);
+            self.update_layout();
+        }
+    }
+
+    fn update_layout(&mut self) {
+        self.natural_width = 3 * BUTTON + 2 * TEXT_PAD + self.measure(&self.title);
+        if !self.transport.is_empty() {
+            self.natural_width += TEXT_GAP + self.measure(&self.transport);
+        }
+        self.cached = None;
     }
 
     pub fn is_pinned(&self) -> bool {
@@ -170,13 +221,7 @@ impl ConnectionBar {
     /// `(left, top, width, height)` of the bar in a window of `size`: all that `paint` draws on.
     pub fn rect(&self, size: PhysicalSize<u32>) -> (usize, usize, usize, usize) {
         let window_width = size.width as usize;
-        let text = self.measure(&self.title)
-            + if self.transport.is_empty() {
-                0
-            } else {
-                TEXT_GAP + self.measure(&self.transport)
-            };
-        let width = (BUTTON + TEXT_PAD + text + TEXT_PAD + 2 * BUTTON).min(window_width);
+        let width = self.natural_width.min(window_width);
         ((window_width - width) / 2, 0, width, HEIGHT.min(size.height as usize))
     }
 
@@ -201,7 +246,37 @@ impl ConnectionBar {
     }
 
     /// Paint the bar over `pixels`, a `size`-sized 0RGB buffer.
-    pub fn paint(&self, pixels: &mut [u32], size: PhysicalSize<u32>) {
+    pub fn paint(&mut self, pixels: &mut [u32], size: PhysicalSize<u32>) {
+        let (left, _, width, height) = self.rect(size);
+        if width != self.natural_width || height != HEIGHT {
+            // In a clipped window the title can overlap the controls.
+            self.draw(pixels, size, &mut Vec::new());
+            return;
+        }
+        if self
+            .cached
+            .as_ref()
+            .is_none_or(|bar| bar.pinned != self.pinned || bar.hover != self.hover)
+        {
+            let mut raster = Raster {
+                pinned: self.pinned,
+                hover: self.hover,
+                pixels: vec![0; width * height],
+                corners: Vec::new(),
+            };
+            self.draw(
+                &mut raster.pixels,
+                PhysicalSize::new(width as u32, height as u32),
+                &mut raster.corners,
+            );
+            self.cached = Some(raster);
+        }
+        if let Some(raster) = &self.cached {
+            raster.paint(pixels, size.width as usize, left, width);
+        }
+    }
+
+    fn draw(&self, pixels: &mut [u32], size: PhysicalSize<u32>, corners: &mut Vec<Corner>) {
         let stride = size.width as usize;
         let (left, top, width, height) = self.rect(size);
         if width < 3 * BUTTON || height < MIN_HEIGHT {
@@ -237,6 +312,9 @@ impl ConnectionBar {
                         (1.0, if edge { 1.0 } else { 0.0 })
                     }
                 };
+                if body < 1.0 {
+                    corners.push(Corner { x, y, body, border });
+                }
                 let index = y * stride + x;
                 pixels[index] = blend(pixels[index], BACKGROUND, body);
                 pixels[index] = blend(pixels[index], BORDER, border);
@@ -358,9 +436,39 @@ mod tests {
     use super::{BUTTON, ConnectionBar, Hit, MIN_HEIGHT};
 
     #[test]
+    fn cached_bar_matches_fresh_paint_over_changing_desktops() {
+        let mut bar = ConnectionBar::new("Office PC".to_owned());
+        bar.font = None;
+        bar.update_layout();
+        for label in ["", "UDP v2", "TCP", "Reconnecting…"] {
+            bar.set_transport(label);
+            for hover in [None, Some(Hit::Pin), Some(Hit::Close), Some(Hit::Restore)] {
+                bar.hover = hover;
+                for pinned in [false, true] {
+                    bar.pinned = pinned;
+                    for (width, height, color) in [
+                        (780, 40, 0x00_ff_23_00),
+                        (781, 32, 0x00_00_bb_cc),
+                        (132, 16, 0x00_21_34_56),
+                        (620, 35, 0x00_00_ff_00),
+                    ] {
+                        let size = PhysicalSize::new(width, height);
+                        let mut expected = vec![color; (width * height) as usize];
+                        let mut actual = expected.clone();
+                        bar.draw(&mut expected, size, &mut Vec::new());
+                        bar.paint(&mut actual, size);
+                        assert_eq!(actual, expected, "{label}, {hover:?}, {size:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn small_windows_never_draw_or_activate_controls_that_do_not_fit() {
         let mut bar = ConnectionBar::new("Office PC".to_owned());
         bar.font = None;
+        bar.update_layout();
         bar.hover = Some(Hit::Pin);
 
         for width in [0, 1, 131, 132, 200] {
