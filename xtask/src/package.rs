@@ -104,7 +104,7 @@ pub fn package(root: &Path, launcher: &Path, session: &Path, out: &Path) -> Resu
     let control = format!(
         "Package: winrdp-next\nVersion: {version}\nArchitecture: {arch}\nSection: net\nPriority: optional\n\
          Maintainer: {MAINTAINER}\nInstalled-Size: {}\nDepends: {depends}\n\
-         Recommends: libglib2.0-bin, openssl, xdg-user-dirs\n\
+         Recommends: {RECOMMENDS}\n\
          Suggests: gnome-remote-desktop, gnome-control-center, gnome-keyring, iproute2\n\
          Description: {DESCRIPTION}",
         size / 1024
@@ -322,6 +322,16 @@ fn owning_package(library: &Path) -> Option<String> {
     })
 }
 
+/// Libraries the session opens for the GPU, and does without when they are missing.
+///
+/// They are recommended with their drivers instead of required, so the package still installs
+/// where they conflict or do not exist.
+const OPTIONAL_LIBRARIES: &[&str] = &["libva.so.2", "libva-drm.so.2", "libvulkan.so.1"];
+
+/// What apt installs along with the package by default, and the user may remove.
+const RECOMMENDS: &str = "libglib2.0-bin, libva-drm2, libva2, libvulkan1, mesa-vulkan-drivers, openssl, \
+                          va-driver-all | va-driver, xdg-user-dirs";
+
 /// Packages for libraries the binaries load with dlopen.
 ///
 /// dpkg-shlibdeps only reads ELF NEEDED entries, so the X11 and Wayland libraries
@@ -333,7 +343,7 @@ fn dlopen_dependencies(binaries: &[PathBuf]) -> Result<BTreeMap<String, String>>
     for binary in binaries {
         let linked = linked(binary)?;
         for soname in sonames(&fs::read(binary)?) {
-            if linked.contains_key(&soname) {
+            if linked.contains_key(&soname) || OPTIONAL_LIBRARIES.contains(&soname.as_str()) {
                 continue;
             }
             let Some(path) = cache.get(&soname) else {

@@ -69,6 +69,7 @@ jobs:
           cargo xtask check fmt -v
           cargo xtask check lints -v
           cargo clippy --locked -p ironrdp-rdpsnd-native --features capture --all-targets -- -D warnings
+          cargo clippy --locked -p ironrdp-egfx-native --features vaapi --all-targets -- -D warnings
       - name: Test protocol, graphics, transport, audio and printer behavior
         run: |
           # Testing alongside the session crates enables std through feature unification.
@@ -80,6 +81,7 @@ jobs:
             -p ironrdp-rdpdr-native
           cargo test --locked -p ironrdp-graphics -p ironrdp-egfx -p ironrdp-pdu --lib
           cargo test --locked -p ironrdp-rdpsnd-native --features capture --lib
+          cargo test --locked -p ironrdp-egfx-native --features vaapi --lib
           cargo test --locked -p ironrdp-rdpeudp-tokio --features rustls-aws-lc-rs
           cargo test --locked -p ironrdp-session --lib
           # The client crate disables automatic lib-test discovery.

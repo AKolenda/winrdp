@@ -7,13 +7,14 @@ use anyhow::{Result, bail};
 
 use crate::util;
 
-/// Compilers for the C code some crates build (aws-lc, opus), and the dpkg tools
+/// Compilers for the C code some crates build (aws-lc, opus, OpenH264), and the dpkg tools
 /// the packaging step runs.
 const TOOLS: &[&str] = &[
     "cargo",
     "rustc",
     "cc",
     "cmake",
+    "nasm",
     "pkg-config",
     "dpkg",
     "dpkg-deb",

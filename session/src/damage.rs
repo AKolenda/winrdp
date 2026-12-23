@@ -281,6 +281,11 @@ impl Fit {
         })
     }
 
+    /// Where the picture is drawn in the window.
+    pub fn area(self) -> Rect {
+        self.area
+    }
+
     /// The desktop pixel under a window position, or `None` over the bars.
     pub fn to_desktop(self, position: (f64, f64)) -> Option<(u16, u16)> {
         let x = position.0 - f64::from(self.area.x);

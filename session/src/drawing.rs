@@ -114,6 +114,9 @@ pub(crate) fn draw_text(
     advance.ceil() as usize
 }
 
+/// How much light [`dim_rect`] leaves.
+pub(crate) const DIMMED: f32 = 0.58;
+
 /// Darken a freshly copied rectangle by 42% for the close dialog. Integer
 /// arithmetic avoids three floating-point round operations for every pixel.
 pub(crate) fn dim_rect(pixels: &mut [u32], stride: usize, rect: Rect) {

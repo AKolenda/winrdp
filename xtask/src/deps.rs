@@ -6,7 +6,8 @@ use anyhow::{Result, bail};
 
 use crate::util;
 
-/// A C toolchain and CMake for the aws-lc and opus sources Rust crates compile,
+/// A C toolchain and CMake for the aws-lc, opus and OpenH264 sources Rust crates compile,
+/// NASM for OpenH264's vector code, without which it builds but decodes far slower,
 /// pkg-config and the ALSA and zlib headers for what the binaries link, dpkg-dev for
 /// dpkg-shlibdeps, and curl for `cargo xtask notices`. The X11, Wayland and
 /// xkbcommon libraries are never linked, winit opens them at run time, but the
@@ -16,6 +17,7 @@ use crate::util;
 const PACKAGES: &[&str] = &[
     "build-essential",
     "cmake",
+    "nasm",
     "pkg-config",
     "curl",
     "ca-certificates",

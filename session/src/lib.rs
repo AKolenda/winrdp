@@ -14,6 +14,7 @@ pub mod bar;
 pub mod cli;
 mod damage;
 mod drawing;
+mod gpu;
 pub mod logging;
 pub mod modal;
 mod status;

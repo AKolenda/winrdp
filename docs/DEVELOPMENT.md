@@ -39,6 +39,7 @@ before the desktop libraries load.
 | `session/src/certificate.rs` | Certificate questions, endpoint-specific exceptions and change confirmation. |
 | `session/src/damage.rs` | Clipped rectangles, buffer-age history and pixel copies. |
 | `session/src/drawing.rs` | Shared software drawing and text primitives. |
+| `session/src/gpu.rs` | Optional Vulkan presentation: desktop texture, scaling and overlay blending. |
 | `session/src/input.rs` | Bounded input delivery, backpressure and releasing held keys/buttons. |
 | `session/src/locks.rs` | X11 keyboard indicator state on connect and focus changes. |
 | `session/src/resize.rs` | Resize timing, suppression of intermediate layouts and preview expiry. |
