@@ -21,7 +21,7 @@ use crate::util::{self, TempDir};
 
 /// The version the package is built as; check-release keeps it equal to the
 /// crates' versions and the AppStream release.
-pub const VERSION: &str = "0.10.0-rc.1";
+pub const VERSION: &str = "0.10.0-rc.2";
 
 /// A Debian revision after a hyphen sorts *after* the final release.
 /// Use a tilde for the SemVer prerelease so apt can upgrade RC users.
