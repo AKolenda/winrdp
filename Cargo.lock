@@ -8106,7 +8106,7 @@ dependencies = [
 
 [[package]]
 name = "winrdp-next"
-version = "0.10.0-rc.1"
+version = "0.10.0-rc.2"
 dependencies = [
  "anyhow",
  "iced",
@@ -8129,7 +8129,7 @@ dependencies = [
 
 [[package]]
 name = "winrdp-session"
-version = "0.10.0-rc.1"
+version = "0.10.0-rc.2"
 dependencies = [
  "ab_glyph",
  "anyhow",

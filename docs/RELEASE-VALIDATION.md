@@ -1,5 +1,23 @@
 # Release validation
 
+## 0.10.0-rc.2, 2026-12-22
+
+This candidate adds H.264 decoding, drawing on the graphics card and adaptive
+audio playback to 0.10.0-rc.1. The engine is pinned to `ad63fa7f`.
+
+- The regular suite passed 123 launcher and 117 session tests. In the fork, 5,642
+  Core tests passed, plus 92 graphics, 8 decoder and 51 client library tests.
+- With a local RDP server and Intel graphics, screenshots of H.264 pictures drawn
+  on the graphics card matched software conversion exactly at 1080p and 4K, for
+  AVC420 and both AVC444 versions. Vulkan validation reported no errors.
+- In the same setup, the median time to handle a 4K picture fell from 30.7 to 5.2 ms
+  compared with the build before pictures stayed on the graphics card. For AVC444
+  it fell from 41.7 to 6.8 ms.
+- Losing the graphics card, a slow graphics card, resizing and 200 failed
+  connections in a row were exercised on that setup.
+- Not tested: H.264 and audio playback from a Windows computer, and hardware
+  decoding on AMD or NVIDIA graphics.
+
 ## 0.10.0-rc.1, 2026-12-20
 
 This candidate includes the Quick connect launcher and updater from 0.9.1.
