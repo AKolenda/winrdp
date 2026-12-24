@@ -83,6 +83,10 @@ jobs:
           # Only this repository's own runs count, never a fork's pull request.
           count=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" \
             --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id)] | length' || echo 0)
+          if [[ "$GITHUB_EVENT_NAME" == push && "$count" -gt 0 ]]; then
+            # Pull requests can only reuse master's build cache, so master rebuilds it when it is gone.
+            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=v0-rust-engine-" --jq .total_count || echo 1)
+          fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "already=$([[ "$count" -gt 0 ]] && echo true || echo false)" | tee -a "$GITHUB_OUTPUT"
       - name: Fetch the fork
