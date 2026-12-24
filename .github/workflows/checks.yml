@@ -6,9 +6,16 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+env:
+  # Nothing here reads debug info, and leaving it out makes builds faster and caches smaller.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
   source:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
@@ -33,6 +40,7 @@ jobs:
   # status file the launcher reads) and xtask's packaging checks.
   rust:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
@@ -50,27 +58,53 @@ jobs:
         run: cargo xtask check
 
   # Check the exact fork revision shipped by the app, using its pinned toolchain.
+  # A revision that already passed isn't checked again until these checks change.
   engine:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         working-directory: third_party/ironrdp
     steps:
       - uses: actions/checkout@v6
         with:
-          submodules: recursive
           persist-credentials: false
+      - name: See whether this fork revision already passed
+        id: passed
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKS: ${{ hashFiles('.github/workflows/checks.yml') }}
+        run: |
+          name="engine-passed-$(git rev-parse HEAD:third_party/ironrdp)-${CHECKS:0:16}"
+          # Only this repository's own runs count, never a fork's pull request.
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id)] | length' || echo 0)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "already=$([[ "$count" -gt 0 ]] && echo true || echo false)" | tee -a "$GITHUB_OUTPUT"
+      - name: Fetch the fork
+        if: steps.passed.outputs.already != 'true'
+        working-directory: .
+        run: git submodule update --init --recursive --depth 1
       - uses: ./third_party/ironrdp/.github/actions/install-build-deps
+        if: steps.passed.outputs.already != 'true'
       - uses: Swatinem/rust-cache@v2
+        if: steps.passed.outputs.already != 'true'
         with:
           workspaces: third_party/ironrdp -> target
+          cache-on-failure: true
       - name: Check fork formatting and lints
+        if: steps.passed.outputs.already != 'true'
         run: |
           cargo xtask check fmt -v
           cargo xtask check lints -v
           cargo clippy --locked -p ironrdp-rdpsnd-native --features capture --all-targets -- -D warnings
           cargo clippy --locked -p ironrdp-egfx-native --features vaapi --all-targets -- -D warnings
       - name: Test protocol, graphics, transport, audio and printer behavior
+        if: steps.passed.outputs.already != 'true'
         run: |
           # Testing alongside the session crates enables std through feature unification.
           cargo test --locked -p ironrdp-rdpeudp --no-default-features --lib
@@ -86,3 +120,13 @@ jobs:
           cargo test --locked -p ironrdp-session --lib
           # The client crate disables automatic lib-test discovery.
           cargo test --locked -p ironrdp-client --features rustls,all --lib
+      - name: Record that this fork revision passed
+        if: steps.passed.outputs.already != 'true'
+        working-directory: .
+        run: git rev-parse HEAD:third_party/ironrdp > "$RUNNER_TEMP/engine-revision"
+      - uses: actions/upload-artifact@v7
+        if: steps.passed.outputs.already != 'true'
+        with:
+          name: ${{ steps.passed.outputs.name }}
+          path: ${{ runner.temp }}/engine-revision
+          retention-days: 90
