@@ -20,7 +20,7 @@ git submodule update --init --recursive
 
 The fork lives on the
 [`perf/deferred-avc444` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/perf/deferred-avc444).
-The pinned [fork revision `ad63fa7f`](https://github.com/AKolenda/ironrdp-winrdp/commit/ad63fa7f6e47c72e6ddaa53cd59dee6aabfd944a)
+The pinned [fork revision `9071d01c`](https://github.com/AKolenda/ironrdp-winrdp/commit/9071d01c3684bf757d3e1283473d6dfed5413d5b)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
 Use the committed submodule revision for reproducible builds.
