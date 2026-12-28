@@ -28,7 +28,7 @@
 
 ## GitHub release
 
-- Keep version fields synchronized with `cargo xtask check-release --tag v0.10.0-rc.3`.
+- Keep version fields synchronized with `cargo xtask check-release --tag v0.10.0`.
 - Mark test builds as prereleases in GitHub. A tag such as `v0.10.0-rc.3`
   uses the Debian version `0.10.0~rc.3` so the final version can upgrade it.
 - Create and push the release tag only after the desired source is committed in both repos.

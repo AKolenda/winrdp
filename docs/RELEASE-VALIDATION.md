@@ -1,5 +1,15 @@
 # Release validation
 
+## 0.10.0, 2026-12-28
+
+The program is the same as 0.10.0-rc.3 apart from its version. The engine stays
+pinned to `9071d01c`. The records for the three candidates below apply to it.
+
+- The 0.10.0-rc.3 package installed with apt on clean Ubuntu 22.04 and 24.04 and
+  Debian 12 and 13, and both programs opened a window there.
+- Not tested: H.264 and audio playback from a Windows computer, and hardware
+  decoding on AMD or NVIDIA graphics.
+
 ## 0.10.0-rc.3, 2026-12-28
 
 This candidate fixes two faults in decoding AVC444 video on the graphics card

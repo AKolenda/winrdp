@@ -1,3 +1,44 @@
+# Win RDP 0.10.0
+
+- **Smoother video.** Win RDP now accepts H.264 video from Windows, including the
+  sharper AVC444 format. It decodes and draws on the graphics card where the driver
+  allows, and on the processor otherwise.
+- **Faster resizing.** Drag a window edge and the desktop scales right away, then
+  sharpens when Windows switches to the new size. Typing stays responsive during
+  the change.
+- **Steadier sound.** Playback adds a little buffering when sound arrives unevenly,
+  so it should cut out less. Win RDP also asks Windows for high-quality sound.
+- **Choose your audio devices.** Pick speakers, a microphone and the playback delay
+  in **Settings → Session audio**. Microphone sharing stays off until you turn it on
+  for a computer.
+- **Reconnecting.** After a network interruption, a session can reconnect once
+  without asking you to sign in again, if Windows allows it.
+- **Connect from Windows to this PC.** On a GNOME Wayland desktop, open **Share this
+  PC** and turn on **Share this desktop**, then save the `.rdp` shortcut for Windows.
+  **Remote Login** is a separate option that works after a restart. It can end a
+  session that is already open, so save your work first. Installing the update
+  leaves your sharing and firewall settings as they are.
+
+**Using the official amd64 Debian package for 0.9.0 or later?** Open **Settings →
+Software updates → Check for updates**. Close open desktops, choose **Install**,
+approve the system prompt, then restart Win RDP.
+
+To install or upgrade manually on a supported amd64 Zorin OS, Debian or Ubuntu
+system, download the attached Debian package and run
+`sudo apt install ./winrdp-next_0.10.0_amd64.deb` in the download folder.
+
+## Known limits
+
+- H.264 video and the new sound buffering were tested with a local RDP server and
+  test clips, not with a Windows computer. If video looks wrong, start Win RDP from a
+  terminal with `WINRDP_H264=0 winrdp-next` to turn H.264 off.
+- Decoding on the graphics card was tested on Intel only. NVIDIA's own driver has no
+  VA-API support, so H.264 is decoded on the processor there.
+- On one NVIDIA computer, a session could not open the graphics card and drew in
+  software instead. The next session used the card normally. The cause is unknown.
+- Debian 12 with GNOME Remote Desktop 43 offers desktop sharing and playback, but
+  not Remote Login or the microphone.
+
 # Win RDP 0.10.0-rc.3
 
 **Third release candidate for Zorin OS, Debian and Ubuntu on amd64.** Download
