@@ -867,11 +867,9 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
-            if self.sessions.is_empty() && !self.backend.disconnecting() {
-                Subscription::none()
-            } else {
-                iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick)
-            },
+            self.backend
+                .watch()
+                .map_or_else(Subscription::none, |watch| watch.subscription().map(|()| Message::Tick)),
             window::close_requests().map(|_| Message::CloseRequested),
             event::listen_with(|event, _status, _window| match event {
                 iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {

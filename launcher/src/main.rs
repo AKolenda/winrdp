@@ -19,6 +19,7 @@ mod style;
 mod tests;
 mod updater;
 mod view;
+mod watch;
 
 use iced::{Task, window};
 
