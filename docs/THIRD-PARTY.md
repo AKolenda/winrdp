@@ -10,6 +10,8 @@ The source depends on:
 - IronRDP (MIT OR Apache-2.0), through the fork at
   https://github.com/AKolenda/ironrdp-winrdp. Upstream:
   https://github.com/Devolutions/IronRDP. The package includes both license texts.
+- `iced_tiny_skia` 0.14.1 (MIT), iced's software renderer, with the changes listed in
+  `third_party/iced_tiny_skia/README.md`.
 - iced (MIT) for the launcher window, winit and softbuffer for the session windows, and
   the rest of the Rust dependency graph. Exact transitive versions are recorded in the
   workspace `Cargo.lock`. Review third-party licenses before redistributing a built package.
