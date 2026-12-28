@@ -15,7 +15,7 @@ use tracing::{debug, error, info, trace, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{self, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy, OwnedDisplayHandle};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
 use winit::window::{Cursor, Window, WindowAttributes};
@@ -28,6 +28,7 @@ use crate::status::{
     Failure, connect_failure, session_failure, transport_label, write_closed_status, write_disconnect_status,
     write_failure_status, write_reconnecting_status, write_status_file,
 };
+use crate::visibility::Visibility;
 
 pub use crate::status::{STARTUP_FAILURE_EXIT, report_display_failure, report_runtime_failure, report_startup_failure};
 
@@ -44,6 +45,8 @@ pub enum SessionEvent {
     Output(RdpOutputEvent, Arc<Notify>),
     Certificate(crate::certificate::Request),
     CertificateExpired,
+    /// The window manager minimized the window or brought it back.
+    Minimized(bool),
     LauncherClosed,
     EngineStopped,
 }
@@ -80,6 +83,11 @@ pub struct App {
     inner: RpcApp,
     auto_size: bool,
     start: Option<StartSession>,
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "x11")),
+        expect(dead_code, reason = "only X11 needs to watch for a minimized window")
+    )]
+    events: EventLoopProxy<SessionEvent>,
 }
 
 /// A viewer application driven by a viewer-hosted RPC daemon.
@@ -93,6 +101,9 @@ pub struct RpcApp {
     window: Option<WindowSurface>,
     spare: Option<(Surface, Instant)>,
     occluded: bool,
+    minimized: bool,
+    /// When to pause and resume the desktop's output.
+    visibility: Visibility,
     frames: FrameSchedule,
     cursor: crate::cursor::SessionCursor,
     /// The most recent physical size from winit. Querying the server on
@@ -376,6 +387,7 @@ impl App {
         Ok(Self {
             auto_size: false,
             start: None,
+            events: event_loop.create_proxy(),
             inner: RpcApp::new_inner(
                 event_loop,
                 InputTarget::Direct(input_event_sender.clone()),
@@ -438,6 +450,8 @@ impl RpcApp {
             window: None,
             spare: None,
             occluded: false,
+            minimized: false,
+            visibility: Visibility::default(),
             frames: FrameSchedule {
                 wayland,
                 pending: false,
@@ -482,7 +496,8 @@ impl RpcApp {
     }
 
     fn send_resize_event(&mut self, now: Instant) {
-        if self.hidden() {
+        // The size at the time the window comes back is the only one that matters.
+        if self.hidden() || self.visibility.paused() {
             self.resize.cancel();
             return;
         }
@@ -570,14 +585,44 @@ impl RpcApp {
         self.desktop_size != (0, 0)
     }
 
-    fn hidden(&self) -> bool {
+    /// Whether the window has nothing to draw into.
+    fn covered(&self) -> bool {
         self.occluded || self.window_size.width == 0 || self.window_size.height == 0
     }
 
-    fn update_visibility(&mut self, hidden: bool) {
+    fn hidden(&self) -> bool {
+        self.minimized || self.covered()
+    }
+
+    /// Tells the computer to pause or resume its output, if that is due.
+    fn update_output(&mut self, now: Instant) {
+        let Some(paused) = self.visibility.update(now) else {
+            return;
+        };
         if let InputTarget::Direct(sender) = &self.input_target {
-            sender.set_output_suppressed(hidden);
+            sender.set_output_suppressed(paused);
         }
+        if !paused && !self.hidden() {
+            self.request_window_size(now);
+        }
+    }
+
+    fn request_window_size(&mut self, now: Instant) {
+        if let Some((window, _)) = &self.window
+            && !self.keep_resolution
+            && self.link == Link::Active
+        {
+            let scale = self
+                .scale_override
+                .unwrap_or_else(|| scale_percent(window.scale_factor()));
+            self.resize.request(self.window_size, scale, now);
+        }
+    }
+
+    fn update_visibility(&mut self, hidden: bool) {
+        let now = Instant::now();
+        self.visibility.set_hidden(hidden, now);
+        self.update_output(now);
         self.frames.pending = false;
         if hidden {
             self.resize.cancel();
@@ -586,18 +631,22 @@ impl RpcApp {
         // A hidden surface can lose its backbuffers. Present the whole current
         // frame immediately, including changes accumulated while hidden.
         self.history = damage::History::default();
+        self.request_window_size(now);
         if let Some((window, _)) = &self.window {
-            if !self.keep_resolution && self.link == Link::Active {
-                let scale = self
-                    .scale_override
-                    .unwrap_or_else(|| scale_percent(window.scale_factor()));
-                self.resize.request(self.window_size, scale, Instant::now());
-            }
             window.request_redraw();
         }
     }
 
     fn frame_available(&mut self) {
+        let now = Instant::now();
+        if !self.has_desktop() {
+            // A window that opens minimized may not draw the desktop for a long time.
+            let frame = self.frame.lock();
+            self.desktop_size = (frame.width(), frame.height());
+        }
+        if self.connecting_until.is_none() {
+            self.visibility.ready(now);
+        }
         if self.hidden() {
             return;
         }
@@ -605,12 +654,14 @@ impl RpcApp {
             return;
         };
         if self.frames.updated() {
+            self.visibility.frame_requested(now);
             window.request_redraw();
         }
     }
 
     fn draw(&mut self, event_loop: &ActiveEventLoop, present: Present) {
-        if self.hidden() {
+        // A restored window can be exposed before it stops counting as minimized.
+        if self.covered() {
             return;
         }
         if let Err(error) = self.present_frame(present) {
@@ -1143,7 +1194,9 @@ impl RpcApp {
         if self.spare.as_ref().is_some_and(|(_, deadline)| *deadline <= now) {
             self.spare = None;
         }
+        self.update_output(now);
         let next = [
+            self.visibility.deadline(),
             self.connecting_until,
             self.spare.as_ref().map(|(_, deadline)| *deadline),
             self.resize.deadline(),
@@ -1490,6 +1543,8 @@ impl RpcApp {
                 }
             }
             WindowEvent::RedrawRequested => {
+                self.visibility.frame_due();
+                self.update_output(Instant::now());
                 if self.link.close_deadline().is_none() {
                     self.flush_due(Instant::now());
                 }
@@ -1554,6 +1609,11 @@ impl RpcApp {
             }
             RdpOutputEvent::Connected | RdpOutputEvent::AutoReconnected => {
                 self.connecting_until = None;
+                if self.desktop_size != (0, 0) {
+                    // The picture from before is still there to come back to. In a hidden window
+                    // the new one joins it without another notification.
+                    self.visibility.ready(Instant::now());
+                }
                 if let Link::Reconnecting { transport } = self.link {
                     info!("RDP session automatically reconnected");
                     self.link = Link::Active;
@@ -1638,6 +1698,7 @@ impl RpcApp {
             }
             RdpOutputEvent::PointerBitmap(pointer) => self.cursor.bitmap(event_loop, window, pointer),
             RdpOutputEvent::DisplayResizeFallback(reason) => {
+                self.visibility.connecting();
                 self.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
                 warn!(
                     ?reason,
@@ -1656,6 +1717,7 @@ impl RpcApp {
                 }
                 warn!(attempt, maximum_attempts, "Transport interrupted, reconnecting");
                 self.link = Link::Reconnecting { transport: None };
+                self.visibility.connecting();
                 self.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
                 self.input = InputQueue::default();
                 self.modifiers = winit::keyboard::ModifiersState::empty();
@@ -1733,6 +1795,7 @@ impl RpcApp {
                 warn!("The computer rejected the requested monitor layout");
             }
             RdpOutputEvent::ServerRedirected { target } => {
+                self.visibility.connecting();
                 self.connecting_until
                     .get_or_insert_with(|| Instant::now() + CONNECTION_LIMIT);
                 info!(%target, "Redirected to another server");
@@ -1805,6 +1868,13 @@ impl ApplicationHandler<SessionEvent> for App {
         let (Some((window, _)), Some(start)) = (self.inner.window.as_ref(), self.start.take()) else {
             return;
         };
+        #[cfg(all(target_os = "linux", feature = "x11"))]
+        {
+            let events = self.events.clone();
+            crate::minimized::watch(window, move |minimized| {
+                events.send_event(SessionEvent::Minimized(minimized)).is_ok()
+            });
+        }
         // The compositor can still be processing the full-screen request.
         // Prefer the selected monitor's native dimensions to the temporary window.
         let monitor = if automatic_fullscreen {
@@ -1846,6 +1916,13 @@ impl ApplicationHandler<SessionEvent> for App {
             SessionEvent::Output(event, dequeued) => {
                 dequeued.notify_one();
                 self.inner.handle_output_event(event_loop, event);
+            }
+            SessionEvent::Minimized(minimized) => {
+                let hidden = self.inner.hidden();
+                self.inner.minimized = minimized;
+                if hidden != self.inner.hidden() {
+                    self.inner.update_visibility(!hidden);
+                }
             }
             SessionEvent::LauncherClosed => {
                 if self.inner.link.close_deadline().is_none() {
