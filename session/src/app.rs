@@ -121,6 +121,8 @@ pub struct RpcApp {
     /// Whether the last present dimmed the desktop for the close dialog.
     dialog_visible: bool,
     input: InputQueue,
+    /// What was held down when the connection failed, released once it is back.
+    interrupted_input: InputQueue,
     #[cfg(all(target_os = "linux", feature = "x11"))]
     locks: crate::locks::LockKeys,
     resize: Resize,
@@ -455,6 +457,7 @@ impl RpcApp {
             overlays: Damage::new(),
             dialog_visible: false,
             input: InputQueue::default(),
+            interrupted_input: InputQueue::default(),
             #[cfg(all(target_os = "linux", feature = "x11"))]
             locks: crate::locks::LockKeys::default(),
             resize: Resize::new(initial_window_size, 100, wayland),
@@ -1568,6 +1571,8 @@ impl RpcApp {
                     }
                     let (udp, version) = transport.unwrap_or((false, None));
                     self.show_transport(udp, version);
+                    // The computer may still hold what was down when the connection failed.
+                    core::mem::take(&mut self.interrupted_input).release_all(&self.input_target);
                 } else {
                     info!("RDP session connected");
                 }
@@ -1655,19 +1660,22 @@ impl RpcApp {
                     return;
                 }
                 warn!(attempt, maximum_attempts, "Transport interrupted, reconnecting");
-                self.link = Link::Reconnecting { transport: None };
                 self.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
-                self.input = InputQueue::default();
-                self.modifiers = winit::keyboard::ModifiersState::empty();
-                self.resize.cancel();
-                self.close_dialog = None;
-                self.bar.set_transport("Reconnecting");
-                self.bar.reset();
-                window.set_title(&format!("{} (Reconnecting)", window_title()));
-                self.cursor = crate::cursor::SessionCursor::new(true);
-                self.cursor.apply(window);
-                window.request_redraw();
-                write_reconnecting_status();
+                // Later attempts leave the window alone, so its close button keeps working under the pointer.
+                if !self.link.reconnecting() {
+                    self.link = Link::Reconnecting { transport: None };
+                    self.interrupted_input = core::mem::take(&mut self.input);
+                    self.modifiers = winit::keyboard::ModifiersState::empty();
+                    self.resize.cancel();
+                    self.close_dialog = None;
+                    self.bar.set_transport("Reconnecting");
+                    self.bar.reset();
+                    window.set_title(&format!("{} (Reconnecting)", window_title()));
+                    self.cursor = crate::cursor::SessionCursor::new(true);
+                    self.cursor.apply(window);
+                    window.request_redraw();
+                    write_reconnecting_status();
+                }
                 let _ = response.send(AutoReconnectDecision::Continue);
             }
             RdpOutputEvent::RailHandshake {

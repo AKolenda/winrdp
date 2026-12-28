@@ -135,9 +135,10 @@ The launcher stores approved exceptions per address and port under
   source. To choose a Windows keyboard
   layout explicitly, set `WINRDP_KEYBOARD_LAYOUT` or use `--keyboard-layout`
   with a hexadecimal identifier such as `0000041A` for Croatian.
-- After an unexpected network interruption the session can reconnect once if Windows
-  supplied a reconnect cookie. Input pauses during recovery. Press Escape or close the
-  window to cancel. Set `WINRDP_AUTO_RECONNECT=0` to turn this off.
+- After an unexpected network interruption the session keeps trying to reconnect for up
+  to five minutes if Windows supplied a reconnect cookie. It stops at once if the sign-in
+  is refused or Windows ended the session. Input pauses during recovery. Press Escape or
+  close the window to cancel. Set `WINRDP_AUTO_RECONNECT=0` to turn this off.
 - Disconnecting leaves your work signed in on Windows. If the computer stops
   responding, the window closes locally two seconds after you confirm.
 - Clipboard sharing supports text and images on X11 and Wayland; enable it per computer.
