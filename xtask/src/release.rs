@@ -63,6 +63,7 @@ pub fn run(root: &Path, tag: Option<&str>) -> Result<()> {
 }
 
 /// The newest release in the AppStream metadata, which software centres show.
+/// AppStream sorts versions like Debian, so a candidate is written `1.0.0~rc.1` there.
 fn appstream_release(root: &Path) -> Result<String> {
     let path = root.join("packaging/io.winrdp.Next.metainfo.xml");
     let text = fs::read_to_string(&path).with_context(|| format!("Could not read {}", path.display()))?;
@@ -74,6 +75,6 @@ fn appstream_release(root: &Path) -> Result<String> {
         .and_then(|releases| releases.children().find(|node| node.has_tag_name("release")))
         .and_then(|release| release.attribute("version"));
     release
-        .map(str::to_owned)
+        .map(|version| version.replacen('~', "-", 1))
         .with_context(|| format!("{} has no <releases><release version>", path.display()))
 }
