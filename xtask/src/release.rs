@@ -30,6 +30,10 @@ pub fn run(root: &Path, tag: Option<&str>) -> Result<()> {
         bail!("Release versions disagree:\n- {}", listed.join("\n- "));
     }
 
+    if version.contains('-') {
+        bail!("{version} is a prerelease. Win RDP only ships stable releases, so use a version without a suffix");
+    }
+
     // Text a reader acts on: an install command or a download link naming the wrong
     // release is as broken as a mismatched manifest, and nothing else checks these.
     let mentions = [

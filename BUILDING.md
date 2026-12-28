@@ -55,7 +55,7 @@ but runs much slower. Keep the committed
 ```sh
 cargo xtask preflight
 cargo xtask deb
-sudo apt install ./dist/winrdp-next_0.10.0-rc.3_amd64.deb
+sudo apt install ./dist/winrdp-next_0.10.0_amd64.deb
 winrdp-next
 ```
 
