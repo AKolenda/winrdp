@@ -1631,8 +1631,7 @@ impl RpcApp {
                     }
                     let (udp, version) = transport.unwrap_or((false, None));
                     self.show_transport(udp, version);
-                    // The computer may still hold what was down when the connection failed.
-                    core::mem::take(&mut self.interrupted_input).release_all(&self.input_target);
+                    core::mem::take(&mut self.interrupted_input).release_interrupted(&self.input_target);
                 } else {
                     info!("RDP session connected");
                 }

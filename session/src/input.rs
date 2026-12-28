@@ -255,6 +255,33 @@ impl InputQueue {
         self.flush(target);
     }
 
+    /// Release what the computer may still hold after an interrupted connection. A key
+    /// released while the connection was silent counts as released here, but the event was
+    /// lost, and a stuck modifier would change every key that follows. A lone release of
+    /// the right or an extra button has its own effect on Windows, such as a context menu
+    /// or going back, so these are released only while held.
+    pub fn release_interrupted(&mut self, target: &InputTarget) {
+        const MODIFIERS: [(bool, u8); 8] = [
+            (false, 0x1d),
+            (true, 0x1d),
+            (false, 0x2a),
+            (false, 0x36),
+            (false, 0x38),
+            (true, 0x38),
+            (true, 0x5b),
+            (true, 0x5c),
+        ];
+        // The database drops a release of something it does not hold. Its events are not
+        // sent, because these holds only exist here.
+        let _ = self.database.apply(
+            MODIFIERS
+                .map(|(extended, code)| Operation::KeyPressed(Scancode::from_u8(extended, code)))
+                .into_iter()
+                .chain([MouseButton::Left, MouseButton::Middle].map(Operation::MouseButtonPressed)),
+        );
+        self.release_all(target);
+    }
+
     pub fn release_buttons(&mut self, target: &InputTarget) {
         self.next_motion = None;
         self.next_wheel = None;
@@ -355,6 +382,50 @@ impl InputQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reconnected_computer_is_told_to_release_what_was_let_go_in_silence() {
+        use ironrdp::pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
+        use ironrdp::pdu::input::mouse::PointerFlags;
+
+        let (sender, mut receiver) = RdpInputSender::channel(8);
+        let target = InputTarget::Direct(sender);
+        let mut input = InputQueue::default();
+        let control = Scancode::from_u8(false, 0x1d);
+        let letter = Scancode::from_u8(false, 0x1e);
+        input.send(&target, [Operation::KeyPressed(control), Operation::KeyPressed(letter)]);
+        input.send(&target, [Operation::MouseButtonPressed(MouseButton::Right)]);
+        input.send(&target, [Operation::KeyReleased(control)]);
+        let mut sent = || {
+            let mut events = Vec::new();
+            while let Ok(RdpInputEvent::FastPath(batch)) = receiver.try_recv() {
+                events.extend(batch);
+            }
+            events
+        };
+        assert!(!sent().is_empty());
+
+        input.release_interrupted(&target);
+        let events = sent();
+        assert!(events.contains(&FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x1d)));
+        assert!(events.contains(&FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x1e)));
+        let buttons = |flags: PointerFlags| {
+            events
+                .iter()
+                .any(|event| matches!(event, FastPathInputEvent::MouseEvent(mouse) if mouse.flags == flags))
+        };
+        assert!(buttons(PointerFlags::LEFT_BUTTON));
+        assert!(buttons(PointerFlags::RIGHT_BUTTON), "it was still held");
+        assert!(events.iter().all(|event| match event {
+            FastPathInputEvent::KeyboardEvent(flags, _) => flags.contains(KeyboardFlags::RELEASE),
+            FastPathInputEvent::MouseEvent(mouse) => !mouse.flags.contains(PointerFlags::DOWN),
+            _ => true,
+        }));
+
+        // The right button and the letter are no longer held, so only modifiers and harmless buttons remain.
+        input.release_interrupted(&target);
+        assert_eq!(sent().len(), 10);
+    }
 
     #[test]
     fn motion_is_immediate_after_idle_and_bursts_keep_the_latest_position() {
