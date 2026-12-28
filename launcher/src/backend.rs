@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 
 pub use crate::library::Store;
 use crate::library::{Library, Preferences, Profile, parse_resolution};
+use crate::watch::{Process, STATUS_SUFFIX, Watch};
 
 /// Transport a running session published: `{"transport":"udp","udpVersion":2,"label":"UDP v2"}`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -105,6 +106,10 @@ pub trait Backend {
         audio: &crate::audio::Settings,
     ) -> Result<String, String>;
     fn poll(&mut self) -> Status;
+    /// What decides when to [`poll`](Self::poll) again, if anything is running.
+    fn watch(&self) -> Option<Watch> {
+        None
+    }
     fn disconnect(&mut self, session: &str);
     fn disconnect_all(&mut self);
     fn disconnecting(&self) -> bool {
@@ -274,6 +279,23 @@ impl Backend for Real {
             }
         });
         status
+    }
+    fn watch(&self) -> Option<Watch> {
+        let open = self.children.values().map(|child| (child, None));
+        let closing = self.closing.values().map(|(child, deadline)| (child, Some(*deadline)));
+        let mut processes: Vec<_> = open
+            .chain(closing)
+            .map(|(child, deadline)| Process {
+                id: child.id(),
+                deadline,
+            })
+            .collect();
+        // The maps have no order of their own, and the same processes must make the same watch.
+        processes.sort_unstable();
+        (!processes.is_empty()).then(|| Watch {
+            status_dir: self.log_dir.clone(),
+            processes,
+        })
     }
     fn disconnect(&mut self, session: &str) {
         if let Some(mut child) = self.children.remove(session) {
@@ -448,7 +470,7 @@ fn prune_logs(dir: &Path, max_age: Duration) {
     }
 }
 fn status_file(log_dir: &Path, session: &str) -> PathBuf {
-    log_dir.join(format!("session-{session}.status.json"))
+    log_dir.join(format!("session-{session}{STATUS_SUFFIX}"))
 }
 fn read_status(log_dir: &Path, session: &str) -> Option<serde_json::Value> {
     fs::read(status_file(log_dir, session))

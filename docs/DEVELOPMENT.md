@@ -33,6 +33,7 @@ before the desktop libraries load.
 | `launcher/src/host.rs` and `launcher/src/host/` | Service discovery, GNOME settings, credentials, certificates and Windows shortcut files. |
 | `launcher/src/view/` | Simple and full layouts, dialogs, settings and shared controls. |
 | `launcher/src/backend.rs` | Filesystem/process boundary and the in-memory test backend. |
+| `launcher/src/watch.rs` | Waiting for session processes to end or publish a status, so the window redraws only for a change. |
 | `launcher/src/audio.rs` | Local device discovery, saved device IDs and playback buffer options. |
 | `launcher/src/library.rs` | Persisted profiles, validation and atomic library writes. |
 | `session/src/app.rs` | Native window events and presentation orchestration. |

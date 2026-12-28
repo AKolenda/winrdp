@@ -8113,6 +8113,7 @@ dependencies = [
  "oo7",
  "png 0.18.1",
  "reqwest 0.12.28",
+ "rustix 1.1.4",
  "rustls",
  "semver",
  "serde",
