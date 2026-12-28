@@ -19,7 +19,7 @@ git submodule update --init --recursive
 ```
 
 The fork lives on the
-[`perf/deferred-avc444` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/perf/deferred-avc444).
+[`fix/vaapi-picture-pairs` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/fix/vaapi-picture-pairs).
 The pinned [fork revision `9071d01c`](https://github.com/AKolenda/ironrdp-winrdp/commit/9071d01c3684bf757d3e1283473d6dfed5413d5b)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
@@ -55,7 +55,7 @@ but runs much slower. Keep the committed
 ```sh
 cargo xtask preflight
 cargo xtask deb
-sudo apt install ./dist/winrdp-next_0.10.0-rc.2_amd64.deb
+sudo apt install ./dist/winrdp-next_0.10.0-rc.3_amd64.deb
 winrdp-next
 ```
 

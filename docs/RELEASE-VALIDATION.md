@@ -1,5 +1,20 @@
 # Release validation
 
+## 0.10.0-rc.3, 2026-12-28
+
+This candidate fixes two faults in decoding AVC444 video on the graphics card
+that were released in 0.10.0-rc.2. The engine is pinned to `9071d01c`. Nothing
+else in the application changed.
+
+- 92 graphics and 8 decoder library tests passed in the fork.
+- On Intel graphics with 4K H.264 clips, a second view that changes the reference
+  limit used to fail. Both views, and the pair after them, now match pictures
+  decoded one at a time.
+- After a failed pair, up to 2 pictures were still being decoded on the graphics
+  card. Now none are, in 20 tries each way.
+- Not tested: H.264 and audio playback from a Windows computer, and hardware
+  decoding on AMD or NVIDIA graphics.
+
 ## 0.10.0-rc.2, 2026-12-22
 
 This candidate adds H.264 decoding, drawing on the graphics card and adaptive

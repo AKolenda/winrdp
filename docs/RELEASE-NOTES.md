@@ -1,3 +1,35 @@
+# Win RDP 0.10.0-rc.3
+
+**Third release candidate for Zorin OS, Debian and Ubuntu on amd64.** Download
+`winrdp-next_0.10.0-rc.3_amd64.deb` from the assets below. Close Win RDP and
+its session windows, then run these commands in the download folder.
+
+```sh
+sudo apt install ./winrdp-next_0.10.0-rc.3_amd64.deb
+winrdp-next --version
+```
+
+APT shows `0.10.0~rc.3`. The launcher reports `0.10.0-rc.3`. The stable
+updater skips this test build.
+
+## Changes since 0.10.0-rc.2
+
+- Sharper AVC444 video stays on the graphics card when the server changes the
+  stream's settings partway through a picture. Before, decoding failed and the
+  rest of the session was decoded on the processor.
+- When part of a picture fails to decode, Win RDP waits for the graphics card to
+  finish with it before using that memory again.
+
+## Known limits
+
+- These changes were tested with H.264 clips on Intel graphics. H.264 video and
+  the playback change in 0.10.0-rc.2 have not been confirmed with a Windows
+  computer yet.
+- Hardware decoding has not been tested on AMD graphics. NVIDIA's own driver has
+  no VA-API support, so H.264 is decoded on the processor there.
+- On one NVIDIA computer, a session could not open the graphics card and used
+  software drawing. The next session used the card normally. The cause is unknown.
+
 # Win RDP 0.10.0-rc.2
 
 **Second release candidate for Zorin OS, Debian and Ubuntu on amd64.** Download
