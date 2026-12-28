@@ -7,6 +7,8 @@ mod keyboard_layout;
 mod keymap;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 mod locks;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+mod minimized;
 mod resize;
 
 pub mod app;
@@ -18,3 +20,4 @@ mod gpu;
 pub mod logging;
 pub mod modal;
 mod status;
+mod visibility;

@@ -33,6 +33,7 @@ before the desktop libraries load.
 | `launcher/src/host.rs` and `launcher/src/host/` | Service discovery, GNOME settings, credentials, certificates and Windows shortcut files. |
 | `launcher/src/view/` | Simple and full layouts, dialogs, settings and shared controls. |
 | `launcher/src/backend.rs` | Filesystem/process boundary and the in-memory test backend. |
+| `launcher/src/watch.rs` | Waiting for session processes to end or publish a status, so the window redraws only for a change. |
 | `launcher/src/audio.rs` | Local device discovery, saved device IDs and playback buffer options. |
 | `launcher/src/library.rs` | Persisted profiles, validation and atomic library writes. |
 | `session/src/app.rs` | Native window events and presentation orchestration. |
@@ -43,8 +44,10 @@ before the desktop libraries load.
 | `dmabuf/src/lib.rs` | Copies pictures from the GPU's video decoder to wgpu without passing through memory. |
 | `session/src/input.rs` | Bounded input delivery, backpressure and releasing held keys/buttons. |
 | `session/src/locks.rs` | X11 keyboard indicator state on connect and focus changes. |
+| `session/src/minimized.rs` | Watches the X11 window manager's record of minimized windows. |
 | `session/src/resize.rs` | Resize timing, suppression of intermediate layouts and preview expiry. |
 | `session/src/status.rs` | Session reports and connection-error classification. |
+| `session/src/visibility.rs` | When to pause and resume the output of a hidden desktop. |
 | `session/src/keymap.rs` | Physical-key to RDP scan-code mapping. |
 | `session/src/keyboard_layout.rs` and `session/src/keyboard_layout/` | Connection-time XKB layout selection on X11 and Wayland. |
 | `xtask/src/` | Build, package, source checks, branding and website commands. |
@@ -111,7 +114,10 @@ pools on the same native window. Clear the damage history on each switch
 and retire the spare after 150 ms without a size change. During continuous
 resizing, measure input latency as well as the time to display each layout.
 Visibility changes preserve the current frame and pause remote output where
-supported. The first visible draw restores the whole surface.
+supported. The first visible draw restores the whole surface. X11 pauses after
+a second minimized. Wayland reports nothing through winit, so a new picture that
+has waited two seconds for its frame callback counts as hidden, and the callback
+resumes output. Never pause before a connection has a picture to come back to.
 
 Damage history tracks both buffer age and desktop/window dimensions. Resizing,
 unknown buffer contents and expired history require a full copy. Overlay damage

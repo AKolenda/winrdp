@@ -2534,8 +2534,6 @@ dependencies = [
 [[package]]
 name = "iced_tiny_skia"
 version = "0.14.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c267596d742714b1853cc10c3983a367762816fc4836bd3b79f76ce76787d6f8"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -8115,6 +8113,7 @@ dependencies = [
  "oo7",
  "png 0.18.1",
  "reqwest 0.12.28",
+ "rustix 1.1.4",
  "rustls",
  "semver",
  "serde",
