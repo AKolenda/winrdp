@@ -451,9 +451,7 @@ impl FilteredRow {
         self.source = Some(index);
         let row = &frame[index * width..(index + 1) * width];
         self.pixels.resize(columns.len(), 0);
-        for (pixel, &(left, right, across)) in self.pixels.iter_mut().zip(columns) {
-            *pixel = blend(row[usize::from(left)], row[usize::from(right)], across);
-        }
+        blend_columns(row, columns, &mut self.pixels);
     }
 }
 
@@ -497,20 +495,6 @@ impl Scaler {
                 continue;
             }
             let (top, bottom, down) = sample(y - area.y, area.height, height);
-            if height > area.height {
-                // When shrinking, most source lines contribute only once.
-                let upper = &frame[top * width as usize..];
-                let lower = &frame[bottom * width as usize..];
-                for (pixel, &(left, right, across)) in picture.iter_mut().zip(columns) {
-                    let (l, r) = (usize::from(left), usize::from(right));
-                    *pixel = blend(
-                        blend(upper[l], upper[r], across),
-                        blend(lower[l], lower[r], across),
-                        down,
-                    );
-                }
-                continue;
-            }
             if self.bottom.source == Some(top) {
                 std::mem::swap(&mut self.top, &mut self.bottom);
             }
@@ -520,9 +504,7 @@ impl Scaler {
                 continue;
             }
             self.bottom.load(bottom, width as usize, frame, columns);
-            for ((pixel, &a), &b) in picture.iter_mut().zip(&self.top.pixels).zip(&self.bottom.pixels) {
-                *pixel = blend(a, b, down);
-            }
+            blend_rows(&self.top.pixels, &self.bottom.pixels, down, picture);
         }
     }
 }
@@ -536,6 +518,53 @@ fn sample(index: u32, output: u32, source: u32) -> (usize, usize, u32) {
     #[expect(clippy::as_conversions, reason = "clamped to the source size above")]
     let (first, weight) = ((centre >> 8) as usize, (centre & 0xFF) as u32);
     (first, (first + 1).min(source as usize - 1), weight)
+}
+
+/// Pixels [`blend_columns`] mixes at a time.
+const LANES: usize = 8;
+
+/// [`blend`] for a row of output pixels, each between two pixels of `row`.
+///
+/// The compiler turns the loop over single channels into vector instructions once the
+/// scattered source pixels are gathered, which is about twice as fast as pixel by pixel.
+fn blend_columns(row: &[u32], columns: &[(u16, u16, u32)], output: &mut [u32]) {
+    let (groups, rest) = output.as_chunks_mut::<LANES>();
+    let (group_columns, rest_columns) = columns.as_chunks::<LANES>();
+    for (group, columns) in groups.iter_mut().zip(group_columns) {
+        let mut a = [0; LANES];
+        let mut b = [0; LANES];
+        let mut weights = [[0; 4]; LANES];
+        for (index, &(left, right, weight)) in columns.iter().enumerate() {
+            a[index] = row[usize::from(left)] & 0x00FF_FFFF;
+            b[index] = row[usize::from(right)] & 0x00FF_FFFF;
+            // At most 256.
+            weights[index] = [weight as u16; 4];
+        }
+        let (a, b): ([u8; 4 * LANES], [u8; 4 * LANES]) = (bytemuck::cast(a), bytemuck::cast(b));
+        let weights: [u16; 4 * LANES] = bytemuck::cast(weights);
+        let mut mixed = [0; 4 * LANES];
+        for index in 0..mixed.len() {
+            mixed[index] = blend_channel(a[index], b[index], weights[index]);
+        }
+        *group = bytemuck::cast(mixed);
+    }
+    for (pixel, &(left, right, weight)) in rest.iter_mut().zip(rest_columns) {
+        *pixel = blend(row[usize::from(left)], row[usize::from(right)], weight);
+    }
+}
+
+/// [`blend`] for two rows of `0x00RRGGBB` pixels with one weight. Vectorized like [`blend_columns`].
+fn blend_rows(a: &[u32], b: &[u32], weight: u32, output: &mut [u32]) {
+    let (a, b): (&[u8], &[u8]) = (bytemuck::cast_slice(a), bytemuck::cast_slice(b));
+    let output: &mut [u8] = bytemuck::cast_slice_mut(output);
+    for ((mixed, &a), &b) in output.iter_mut().zip(a).zip(b) {
+        *mixed = blend_channel(a, b, weight as u16);
+    }
+}
+
+fn blend_channel(a: u8, b: u8, weight: u16) -> u8 {
+    // 255 * 256 fits in 16 bits.
+    ((u16::from(a) * (256 - weight) + u16::from(b) * weight) >> 8) as u8
 }
 
 /// `a` and `b` mixed channel by channel, `weight` 256ths of the way to `b`.
@@ -841,6 +870,41 @@ mod tests {
                     reference_scaled(&mut expected, width as usize, &frame, fit, damage);
                     scaler.draw(&mut actual, width as usize, &frame, fit, damage);
                     assert_eq!(actual, expected, "{size:?}, {desktop:?}, {damage:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_filtering_matches_direct_samples_for_every_width() {
+        let mut scaler = Scaler::default();
+        let mut seed = 1u32;
+        for desktop_width in 1..=40u16 {
+            let desktop = (desktop_width, 6);
+            let frame: Vec<u32> = (0..u32::from(desktop_width) * 6)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed
+                })
+                .collect();
+            for width in 1..=60 {
+                // Shorter and taller than the desktop, whichever side the bars end up on.
+                for height in [4, 11] {
+                    let size = PhysicalSize::new(width, height);
+                    let Some(fit) = Fit::new(size, desktop) else { continue };
+                    let mut actual = vec![0x1f7f; (width * height) as usize];
+                    let mut expected = actual.clone();
+                    for damage in [
+                        Rect::covering(size),
+                        rect(width / 3, 1, width - width / 3, 2),
+                        rect(0, 1, width.div_ceil(2), 3),
+                    ] {
+                        reference_scaled(&mut expected, width as usize, &frame, fit, damage);
+                        scaler.draw(&mut actual, width as usize, &frame, fit, damage);
+                        assert_eq!(actual, expected, "{size:?}, {desktop:?}, {damage:?}");
+                    }
                 }
             }
         }

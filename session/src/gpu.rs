@@ -30,6 +30,9 @@ const DESKTOP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 /// Consecutive waits for a buffer that may time out before software takes over.
 /// Each one holds up the event loop for a second.
 const MAX_TIMEOUTS: u8 = 2;
+/// Most bytes handed to wgpu in one upload. It gives anything over 16 MB a memory allocation of
+/// its own, which the kernel then has to map and clear for every frame of a 4K desktop.
+const MAX_UPLOAD: u32 = 4 << 20;
 /// Bytes of the shader's `Quad`: two `vec4<f32>`.
 const QUAD_SIZE: usize = 32;
 
@@ -1072,30 +1075,47 @@ fn write(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &[u32], stride: u
     );
 }
 
+/// Uploads the pixels of `rect`, whose rows start `stride` bytes apart in `rows`.
 fn copy_rows(queue: &wgpu::Queue, texture: &wgpu::Texture, rows: &[u8], stride: u32, rect: Rect) {
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d {
-                x: rect.x,
-                y: rect.y,
-                z: 0,
+    let texel = texture.format().block_copy_size(None).unwrap_or(PIXEL);
+    for band in bands(rect, texel) {
+        let start = (band.y - rect.y) as usize * stride as usize;
+        let end = start + (band.height - 1) as usize * stride as usize + band.width as usize * texel as usize;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: band.x,
+                    y: band.y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
             },
-            aspect: wgpu::TextureAspect::All,
-        },
-        rows,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(stride),
-            rows_per_image: None,
-        },
-        wgpu::Extent3d {
-            width: rect.width,
-            height: rect.height,
-            depth_or_array_layers: 1,
-        },
-    );
+            &rows[start..end],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: band.width,
+                height: band.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
+/// Splits an upload into bands of whole rows of at most [`MAX_UPLOAD`] bytes, but at least one row.
+fn bands(rect: Rect, texel: u32) -> impl Iterator<Item = Rect> {
+    let height = (MAX_UPLOAD / (rect.width * texel).max(1)).max(1);
+    let bottom = rect.y + rect.height;
+    (rect.y..bottom).step_by(height as usize).map(move |y| Rect {
+        y,
+        height: height.min(bottom - y),
+        ..rect
+    })
 }
 
 #[cfg(test)]
@@ -1134,5 +1154,38 @@ mod tests {
         let corner = overlay.pixels[0];
         assert_eq!(corner & 0x00ff_ffff, 0x0040_4040);
         assert!((127..=128).contains(&(corner >> 24)), "{corner:#010x}");
+    }
+
+    #[test]
+    fn upload_bands_cover_every_row_once_within_the_limit() {
+        for (width, height, texel) in [
+            (3840, 2160, 4),
+            (3840, 2160, 1),
+            (3839, 1093, 4),
+            (8192, 8192, 4),
+            (64, 2160, 4),
+            (1, 1, 4),
+        ] {
+            let rect = Rect {
+                x: 3,
+                y: 7,
+                width,
+                height,
+            };
+            let mut next = rect.y;
+            for band in bands(rect, texel) {
+                assert_eq!((band.x, band.y, band.width), (rect.x, next, rect.width));
+                assert!(0 < band.height && band.width * band.height * texel <= MAX_UPLOAD);
+                next += band.height;
+            }
+            assert_eq!(next, rect.y + rect.height);
+        }
+        let small = Rect {
+            x: 0,
+            y: 0,
+            width: 1024,
+            height: 1024,
+        };
+        assert_eq!(bands(small, 4).collect::<Vec<_>>(), [small]);
     }
 }
