@@ -87,10 +87,13 @@ impl Cache {
     fn load(&mut self, handle: &Handle) -> Option<&usvg::Tree> {
         let id = handle.id();
 
-        // TODO: Reuse `cosmic-text` font database
         if self.fontdb.is_none() {
-            let mut fontdb = usvg::fontdb::Database::new();
-            fontdb.load_system_fonts();
+            let fontdb = crate::graphics::text::font_system()
+                .write()
+                .expect("Write font system")
+                .raw()
+                .db()
+                .clone();
 
             self.fontdb = Some(Arc::new(fontdb));
         }

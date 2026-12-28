@@ -33,7 +33,7 @@ impl Engine {
         background: &Background,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut ClipMask,
         clip_bounds: Rectangle,
     ) {
         let physical_bounds = quad.bounds * transformation;
@@ -42,6 +42,7 @@ impl Engine {
             return;
         }
 
+        let clip_rect = clip_mask.bounds;
         let clip_mask = (!physical_bounds.is_within(&clip_bounds))
             .then_some(clip_mask as &_);
 
@@ -144,6 +145,30 @@ impl Engine {
             }
         }
 
+        // Filling through the mask visits every pixel of the quad, which can be
+        // the whole window. A flat rectangle can be cut to the clip instead.
+        let is_flat = matches!(background, Background::Color(_))
+            && fill_border_radius == [0.0; 4];
+
+        let (path, fill_transform, fill_mask) =
+            if is_flat && clip_mask.is_some() {
+                let Some(visible) =
+                    path.bounds().transform(transform).zip(clip_rect).and_then(
+                        |(rect, clip)| rect.intersect(&clip.to_rect()),
+                    )
+                else {
+                    return;
+                };
+
+                (
+                    tiny_skia::PathBuilder::from_rect(visible),
+                    tiny_skia::Transform::identity(),
+                    None,
+                )
+            } else {
+                (path, transform, clip_mask)
+            };
+
         pixels.fill_path(
             &path,
             &tiny_skia::Paint {
@@ -197,8 +222,8 @@ impl Engine {
                 ..tiny_skia::Paint::default()
             },
             tiny_skia::FillRule::EvenOdd,
-            transform,
-            clip_mask,
+            fill_transform,
+            fill_mask,
         );
 
         if border_width > 0.0 {
@@ -322,7 +347,7 @@ impl Engine {
         text: &Text,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut ClipMask,
         clip_bounds: Rectangle,
     ) {
         match text {
@@ -487,7 +512,7 @@ impl Engine {
         primitive: &Primitive,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut ClipMask,
         clip_bounds: Rectangle,
     ) {
         match primitive {
@@ -557,7 +582,7 @@ impl Engine {
         image: &Image,
         _transformation: Transformation,
         _pixels: &mut tiny_skia::PixmapMut<'_>,
-        _clip_mask: &mut tiny_skia::Mask,
+        _clip_mask: &mut ClipMask,
         _clip_bounds: Rectangle,
     ) {
         match image {
@@ -833,28 +858,71 @@ fn rounded_box_sdf(
     (x.powf(2.0) + y.powf(2.0)).sqrt() - radius
 }
 
-pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
-    clip_mask.clear();
+/// A clip mask that only ever holds one filled rectangle.
+///
+/// Keeping track of the rectangle makes moving it cost the pixels of the old
+/// and the new one, instead of the whole window.
+#[derive(Debug)]
+pub struct ClipMask {
+    mask: tiny_skia::Mask,
+    bounds: Option<tiny_skia::IntRect>,
+}
 
-    let path = {
-        let mut builder = tiny_skia::PathBuilder::new();
-        builder.push_rect(
-            tiny_skia::Rect::from_xywh(
-                bounds.x,
-                bounds.y,
-                bounds.width,
-                bounds.height,
-            )
-            .unwrap(),
-        );
+impl ClipMask {
+    /// Creates an empty [`ClipMask`] for a target of the given physical size.
+    pub fn new(width: u32, height: u32) -> Option<Self> {
+        Some(Self {
+            mask: tiny_skia::Mask::new(width, height)?,
+            bounds: None,
+        })
+    }
 
-        builder.finish().unwrap()
-    };
+    fn fill(&mut self, bounds: Option<tiny_skia::IntRect>, value: u8) {
+        let Some(bounds) = bounds else {
+            return;
+        };
 
-    clip_mask.fill_path(
-        &path,
-        tiny_skia::FillRule::EvenOdd,
-        false,
-        tiny_skia::Transform::default(),
+        let stride = self.mask.width() as usize;
+        let columns = bounds.left() as usize..bounds.right() as usize;
+
+        for row in self
+            .mask
+            .data_mut()
+            .chunks_exact_mut(stride)
+            .skip(bounds.top() as usize)
+            .take(bounds.height() as usize)
+        {
+            row[columns.clone()].fill(value);
+        }
+    }
+}
+
+impl std::ops::Deref for ClipMask {
+    type Target = tiny_skia::Mask;
+
+    fn deref(&self) -> &Self::Target {
+        &self.mask
+    }
+}
+
+pub fn adjust_clip_mask(clip_mask: &mut ClipMask, bounds: Rectangle) {
+    // The pixels with their center inside the bounds, which are the ones that
+    // filling the rectangle without anti-aliasing would select
+    let snap =
+        |edge: f32, limit: u32| edge.round().clamp(0.0, limit as f32) as i32;
+
+    let (width, height) = (clip_mask.width(), clip_mask.height());
+
+    let bounds = tiny_skia::IntRect::from_ltrb(
+        snap(bounds.x, width),
+        snap(bounds.y, height),
+        snap(bounds.x + bounds.width, width),
+        snap(bounds.y + bounds.height, height),
     );
+
+    if bounds != clip_mask.bounds {
+        clip_mask.fill(clip_mask.bounds, 0);
+        clip_mask.fill(bounds, u8::MAX);
+        clip_mask.bounds = bounds;
+    }
 }

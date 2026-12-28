@@ -195,6 +195,7 @@ desktop) and leaves any other RDP client on the machine alone.
 | `launcher/` | `winrdp-next`, the launcher window (iced): saved computers, settings, and one session process per desktop. |
 | `session/` | `winrdp-session`, the IronRDP-based session window. |
 | `third_party/ironrdp/` | The IronRDP fork with RDP-UDP, the Linux clipboard backend, and the printer backend. |
+| `third_party/iced_tiny_skia/` | iced's software renderer with faster repainting, for the launcher. |
 | `website/` | Static release website; download links go to GitHub Releases. |
 
 ## Connect from Windows to Zorin or Debian

@@ -21,6 +21,7 @@ use iced_debug as debug;
 pub use iced_graphics as graphics;
 pub use iced_graphics::core;
 
+pub use engine::ClipMask;
 pub use layer::Layer;
 pub use primitive::Primitive;
 pub use settings::Settings;
@@ -67,7 +68,7 @@ impl Renderer {
     pub fn draw(
         &mut self,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
+        clip_mask: &mut ClipMask,
         viewport: &Viewport,
         damage: &[Rectangle],
         background_color: Color,

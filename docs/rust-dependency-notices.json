@@ -5871,9 +5871,9 @@
     {
       "name": "iced_tiny_skia",
       "version": "0.14.1",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "download_url": "https://crates.io/api/v1/crates/iced_tiny_skia/0.14.1/download",
-      "registry_checksum": "c267596d742714b1853cc10c3983a367762816fc4836bd3b79f76ce76787d6f8",
+      "source": "path:third_party/iced_tiny_skia",
+      "download_url": null,
+      "registry_checksum": null,
       "license_expression": "MIT",
       "repository": "https://github.com/iced-rs/iced",
       "used_by": [

@@ -1,6 +1,7 @@
 [workspace]
 members = ["dmabuf", "launcher", "session", "xtask"]
 # The IronRDP fork is its own workspace; the session uses its crates by path.
+# The patched iced renderer keeps upstream's formatting and lints.
 exclude = ["third_party"]
 resolver = "3"
 
@@ -18,6 +19,11 @@ panic = "warn"
 redundant_clone = "warn"
 needless_collect = "warn"
 inefficient_to_string = "warn"
+
+# A few repaint fixes on top of the published crate; third_party/iced_tiny_skia/README.md
+# lists them and says when to drop it.
+[patch.crates-io]
+iced_tiny_skia = { path = "third_party/iced_tiny_skia" }
 
 [profile.release]
 strip = "debuginfo"
