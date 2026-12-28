@@ -30,6 +30,10 @@ pub fn run(root: &Path, tag: Option<&str>) -> Result<()> {
         bail!("Release versions disagree:\n- {}", listed.join("\n- "));
     }
 
+    if version.contains('-') {
+        bail!("{version} is a prerelease. Win RDP only ships stable releases, so use a version without a suffix");
+    }
+
     // Text a reader acts on: an install command or a download link naming the wrong
     // release is as broken as a mismatched manifest, and nothing else checks these.
     let mentions = [
@@ -63,7 +67,6 @@ pub fn run(root: &Path, tag: Option<&str>) -> Result<()> {
 }
 
 /// The newest release in the AppStream metadata, which software centres show.
-/// AppStream sorts versions like Debian, so a candidate is written `1.0.0~rc.1` there.
 fn appstream_release(root: &Path) -> Result<String> {
     let path = root.join("packaging/io.winrdp.Next.metainfo.xml");
     let text = fs::read_to_string(&path).with_context(|| format!("Could not read {}", path.display()))?;
@@ -75,6 +78,6 @@ fn appstream_release(root: &Path) -> Result<String> {
         .and_then(|releases| releases.children().find(|node| node.has_tag_name("release")))
         .and_then(|release| release.attribute("version"));
     release
-        .map(|version| version.replacen('~', "-", 1))
+        .map(str::to_owned)
         .with_context(|| format!("{} has no <releases><release version>", path.display()))
 }
