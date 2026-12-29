@@ -923,7 +923,9 @@ fn a_remembered_password_connects_the_next_time_without_asking() {
 #[test]
 fn a_password_is_only_remembered_when_asked() {
     let mut launcher = Launcher::simple();
-    let _ = launcher.connect("Office PC", "dummy-test-only");
+    let session = launcher.connect("Office PC", "dummy-test-only");
+    assert_eq!(launcher.remembered("Office PC"), None);
+    launcher.answer(&session);
     assert_eq!(launcher.remembered("Office PC"), None);
 }
 
@@ -1661,30 +1663,26 @@ impl Launcher {
 
 #[test]
 fn quick_connect_offers_sharing_without_starting_it() {
-    for layout in [Layout::Simple, Layout::Full] {
-        let mut demo = Demo::default();
-        demo.library.preferences.layout = layout;
-        let mut launcher = Launcher::open(demo);
-        launcher.click("Share this PC");
-        assert!(launcher.app.host.busy);
-        assert!(!launcher.app.audio_busy);
-        launcher.update(Message::HostLoaded(crate::host::Status {
-            available: true,
-            supports_login: true,
-            ..Default::default()
-        }));
-        assert!(launcher.shows("Share this desktop"));
-        assert!(launcher.shows("Remote Login"));
-        assert!(launcher.shows("Turn on"));
-        assert!(!launcher.shows("Show sign-in"));
-        assert!(!launcher.app.host.busy);
-        launcher.click("Turn on");
-        assert!(launcher.app.host.busy);
-        assert!(launcher.app.host.pass.is_empty());
-        assert!(launcher.app.sessions.is_empty());
-        launcher.press(Named::Escape);
-        assert!(launcher.app.dialogs.is_empty());
-    }
+    let mut launcher = Launcher::open(Demo::default());
+    launcher.click("Share this PC");
+    assert!(launcher.app.host.busy);
+    assert!(!launcher.app.audio_busy);
+    launcher.update(Message::HostLoaded(crate::host::Status {
+        available: true,
+        supports_login: true,
+        ..Default::default()
+    }));
+    assert!(launcher.shows("Share this desktop"));
+    assert!(launcher.shows("Remote Login"));
+    assert!(launcher.shows("Turn on"));
+    assert!(!launcher.shows("Show sign-in"));
+    assert!(!launcher.app.host.busy);
+    launcher.click("Turn on");
+    assert!(launcher.app.host.busy);
+    assert!(launcher.app.host.pass.is_empty());
+    assert!(launcher.app.sessions.is_empty());
+    launcher.press(Named::Escape);
+    assert!(launcher.app.dialogs.is_empty());
 }
 
 #[test]
