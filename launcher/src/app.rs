@@ -38,6 +38,23 @@ pub const HOST_USER: &str = "host-user";
 /// The visible computer list.
 pub const MAIN_SCROLL: &str = "main-scroll";
 
+enum Shortcut {
+    Escape,
+    Tab,
+    NewComputer,
+    Settings,
+}
+
+fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Shortcut> {
+    match key.as_ref() {
+        Key::Named(Named::Escape) => Some(Shortcut::Escape),
+        Key::Named(Named::Tab) => Some(Shortcut::Tab),
+        Key::Character("n") if modifiers.command() => Some(Shortcut::NewComputer),
+        Key::Character(",") if modifiers.command() => Some(Shortcut::Settings),
+        _ => None,
+    }
+}
+
 pub struct App {
     backend: Box<dyn Backend>,
     pub library: Library,
@@ -835,8 +852,8 @@ impl App {
     }
 
     fn key(&mut self, key: Key, modifiers: keyboard::Modifiers) -> Task<Message> {
-        match key.as_ref() {
-            Key::Named(Named::Escape) => {
+        match shortcut(&key, modifiers) {
+            Some(Shortcut::Escape) => {
                 if !self.dialogs.is_empty() {
                     return self.update(Message::CloseDialog);
                 }
@@ -850,17 +867,15 @@ impl App {
                 }
                 Task::none()
             }
-            Key::Named(Named::Tab) => {
+            Some(Shortcut::Tab) => {
                 if modifiers.shift() {
                     operation::focus_previous()
                 } else {
                     operation::focus_next()
                 }
             }
-            Key::Character("n") if modifiers.command() && self.dialogs.is_empty() => {
-                self.edit_computer(None, false, "")
-            }
-            Key::Character(",") if modifiers.command() && self.dialogs.is_empty() => self.update(Message::OpenSettings),
+            Some(Shortcut::NewComputer) if self.dialogs.is_empty() => self.edit_computer(None, false, ""),
+            Some(Shortcut::Settings) if self.dialogs.is_empty() => self.update(Message::OpenSettings),
             _ => Task::none(),
         }
     }
@@ -877,8 +892,9 @@ impl App {
                 }
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::HostFocus(false)),
                 iced::Event::Window(window::Event::Focused) => Some(Message::HostFocus(true)),
+                // Even a no-op message makes iced rebuild the view.
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-                    Some(Message::Key(key, modifiers))
+                    shortcut(&key, modifiers).map(|_| Message::Key(key, modifiers))
                 }
                 _ => None,
             }),
