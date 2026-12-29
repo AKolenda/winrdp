@@ -7,6 +7,7 @@
 //! presents changed so an older buffer can be brought up to date, and says when it cannot.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use ironrdp::pdu::geometry::{ExclusiveRectangle, InclusiveRectangle};
 use smallvec::{SmallVec, smallvec};
@@ -216,6 +217,7 @@ fn simplify(damage: Damage, window: PhysicalSize<u32>) -> Damage {
 pub struct FrameCache {
     size: (u16, u16),
     pixels: Vec<u32>,
+    last_trim: Option<Instant>,
     scaler: Scaler,
 }
 
@@ -230,6 +232,19 @@ impl FrameCache {
             for &rect in dirty {
                 blit(&mut self.pixels, width, pixels, (width, usize::from(size.1)), rect);
             }
+        }
+    }
+
+    /// Run after unlocking the framebuffer. Keep room for small resizes and
+    /// avoid repeatedly freeing and regrowing the buffer as resolutions alternate.
+    pub fn trim(&mut self) {
+        if self.pixels.len() <= self.pixels.capacity() / 4
+            && self
+                .last_trim
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+        {
+            self.pixels.shrink_to_fit();
+            self.last_trim = Some(Instant::now());
         }
     }
 
