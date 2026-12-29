@@ -76,11 +76,12 @@ pub fn package(root: &Path, launcher: &Path, session: &Path, out: &Path) -> Resu
         stage.copy(&launcher, &format!("{bin}/winrdp-next"), 0o755)?,
         stage.copy(&session, &format!("{bin}/winrdp-session"), 0o755)?,
     ];
+    let mut checked_libraries = BTreeSet::new();
     for binary in &binaries {
         // --version opens no window and connects to no remote machine.
         util::output(system_command(binary).arg("--version"))?;
         for library in linked(binary)?.values() {
-            if owning_package(library).is_none() {
+            if checked_libraries.insert(library.as_os_str().to_owned()) && owning_package(library).is_none() {
                 bail!(
                     "System library is not owned by an installed Debian package: {}. \
                      Use a matching, packaged build environment; not an arbitrary local library.",
