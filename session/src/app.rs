@@ -37,6 +37,9 @@ type Surface = softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>;
 type WindowSurface = (Arc<Window>, Option<Surface>);
 
 const CONNECTION_LIMIT: Duration = Duration::from_secs(30);
+/// The client itself gives up an attempt to reconnect that does not get to the sign-in. The
+/// sign-in may wait for someone to approve it on a phone, and is not repeated once abandoned.
+const RECONNECTION_LIMIT: Duration = Duration::from_secs(120);
 /// Keep the spare pair only while resize events keep arriving.
 const DRAG_BUFFER_IDLE: Duration = Duration::from_millis(150);
 
@@ -132,6 +135,8 @@ pub struct RpcApp {
     /// Whether the last present dimmed the desktop for the close dialog.
     dialog_visible: bool,
     input: InputQueue,
+    /// What was held down when the connection failed, released once it is back.
+    interrupted_input: InputQueue,
     #[cfg(all(target_os = "linux", feature = "x11"))]
     locks: crate::locks::LockKeys,
     resize: Resize,
@@ -170,6 +175,15 @@ impl Link {
         match self {
             Self::Closing { deadline } => Some(deadline),
             Self::Active | Self::Reconnecting { .. } => None,
+        }
+    }
+
+    /// How long the window waits for a connection, or for one attempt to reconnect.
+    fn connection_limit(self) -> Duration {
+        if self.reconnecting() {
+            RECONNECTION_LIMIT
+        } else {
+            CONNECTION_LIMIT
         }
     }
 
@@ -469,6 +483,7 @@ impl RpcApp {
             overlays: Damage::new(),
             dialog_visible: false,
             input: InputQueue::default(),
+            interrupted_input: InputQueue::default(),
             #[cfg(all(target_os = "linux", feature = "x11"))]
             locks: crate::locks::LockKeys::default(),
             resize: Resize::new(initial_window_size, 100, wayland),
@@ -580,7 +595,6 @@ impl RpcApp {
         self.frame_available();
     }
 
-    /// Whether a remote desktop has been received yet.
     /// When connecting has taken too long. A certificate question stops the clock.
     fn connecting_deadline(&self) -> Option<Instant> {
         self.connecting_until.filter(|_| self.certificate.is_none())
@@ -589,9 +603,12 @@ impl RpcApp {
     /// Restarts the clock after a certificate question, unless the session connected meanwhile: the UDP transport can
     /// ask during the session.
     fn restart_connection_limit(&mut self) {
-        self.connecting_until = self.connecting_until.map(|_| Instant::now() + CONNECTION_LIMIT);
+        self.connecting_until = self
+            .connecting_until
+            .map(|_| Instant::now() + self.link.connection_limit());
     }
 
+    /// Whether a remote desktop has been received yet.
     fn has_desktop(&self) -> bool {
         self.desktop_size != (0, 0)
     }
@@ -1173,11 +1190,11 @@ impl RpcApp {
             return;
         }
         if self.connecting_deadline().is_some_and(|deadline| now >= deadline) {
-            self.stop_with_error(
-                event_loop,
-                "timeout",
-                "The remote desktop did not finish connecting within 30 seconds. Try connecting again.",
+            let message = format!(
+                "The remote desktop did not finish connecting within {} seconds. Try connecting again.",
+                self.link.connection_limit().as_secs()
             );
+            self.stop_with_error(event_loop, "timeout", &message);
             return;
         }
         self.flush_due(now);
@@ -1639,6 +1656,7 @@ impl RpcApp {
                     }
                     let (udp, version) = transport.unwrap_or((false, None));
                     self.show_transport(udp, version);
+                    core::mem::take(&mut self.interrupted_input).release_interrupted(&self.input_target);
                 } else {
                     info!("RDP session connected");
                 }
@@ -1727,20 +1745,23 @@ impl RpcApp {
                     return;
                 }
                 warn!(attempt, maximum_attempts, "Transport interrupted, reconnecting");
-                self.link = Link::Reconnecting { transport: None };
                 self.visibility.connecting();
-                self.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
-                self.input = InputQueue::default();
-                self.modifiers = winit::keyboard::ModifiersState::empty();
-                self.resize.cancel();
-                self.close_dialog = None;
-                self.bar.set_transport("Reconnecting");
-                self.bar.reset();
-                window.set_title(&format!("{} (Reconnecting)", window_title()));
-                self.cursor = crate::cursor::SessionCursor::new(true);
-                self.cursor.apply(window);
-                window.request_redraw();
-                write_reconnecting_status();
+                self.connecting_until = Some(Instant::now() + RECONNECTION_LIMIT);
+                // Later attempts leave the window alone, so its close button keeps working under the pointer.
+                if !self.link.reconnecting() {
+                    self.link = Link::Reconnecting { transport: None };
+                    self.interrupted_input = core::mem::take(&mut self.input);
+                    self.modifiers = winit::keyboard::ModifiersState::empty();
+                    self.resize.cancel();
+                    self.close_dialog = None;
+                    self.bar.set_transport("Reconnecting");
+                    self.bar.reset();
+                    window.set_title(&format!("{} (Reconnecting)", window_title()));
+                    self.cursor = crate::cursor::SessionCursor::new(true);
+                    self.cursor.apply(window);
+                    window.request_redraw();
+                    write_reconnecting_status();
+                }
                 let _ = response.send(AutoReconnectDecision::Continue);
             }
             RdpOutputEvent::RailHandshake {
@@ -1974,9 +1995,17 @@ impl ApplicationHandler<SessionEvent> for App {
 
 #[cfg(test)]
 mod tests {
-    use super::{CloseKind, FrameSchedule, Present, close_kind, desktop_pointer, overlay_damage, remote_pointer};
+    use super::{CloseKind, FrameSchedule, Link, Present, close_kind, desktop_pointer, overlay_damage, remote_pointer};
     use crate::damage::{Damage, History, Layout, Rect};
     use winit::dpi::PhysicalSize;
+
+    #[test]
+    fn a_sign_in_while_reconnecting_has_time_to_be_approved() {
+        // Someone has to find the phone, unlock it and approve.
+        let approval = std::time::Duration::from_secs(60);
+        assert!(approval < Link::Reconnecting { transport: None }.connection_limit());
+        assert!(Link::Active.connection_limit() <= approval);
+    }
 
     #[tokio::test]
     async fn a_stalled_window_coalesces_pointer_motion_and_keeps_control_order() {

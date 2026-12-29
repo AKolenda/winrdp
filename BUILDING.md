@@ -158,7 +158,7 @@ Run `winrdp-session --help` for per-session options.
 | `WINRDP_FULLSCREEN` | from the connect dialog | Opens the session window borderless full screen. |
 | `WINRDP_KEEP_RESOLUTION` | fixed profiles only | `1` keeps the desktop resolution and scales it into the window. The launcher derives this from the saved resolution. |
 | `WINRDP_KEYBOARD_LAYOUT` | detected at connection time | Hexadecimal Windows keyboard layout ID. An explicit `--keyboard-layout` takes precedence. Use `0` for the server default. |
-| `WINRDP_AUTO_RECONNECT` | enabled when supported | `0` disables the single reconnect attempt after a transport interruption. It requires a server-issued cookie and respects Remote Credential Guard and the profile’s reconnect opt-out. |
+| `WINRDP_AUTO_RECONNECT` | enabled when supported | `0` disables reconnecting after a transport interruption, which is otherwise tried for up to five minutes. It requires a server-issued cookie and respects Remote Credential Guard, the profile’s reconnect opt-out and its `autoreconnect max retries`. |
 | `WINRDP_PRINTER` | unset | Offers a printer to the session: `default`, a CUPS destination name, or `folder:<dir>` to keep jobs as PostScript files. |
 | `WINRDP_TITLE` | the saved computer name | The session window title, and the name the disconnect dialog asks about. |
 | `WINRDP_STATUS_FILE` | set by the launcher | Where the session publishes its transport, and why it stopped. The launcher reads it for the tab badge and the failure message. |

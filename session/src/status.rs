@@ -22,7 +22,7 @@ pub(crate) fn write_status_file(reliable_udp: bool, udp_version: Option<u16>) {
     write_status(&transport_status(reliable_udp, udp_version));
 }
 
-/// Keep a live launcher tab during the server-authorized reconnect attempt.
+/// Keep a live launcher tab during the server-authorized reconnect attempts.
 pub(crate) fn write_reconnecting_status() {
     write_status("{\"state\":\"reconnecting\",\"transport\":\"reconnecting\",\"label\":\"Reconnecting\"}\n");
 }
