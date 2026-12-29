@@ -19,8 +19,8 @@ git submodule update --init --recursive
 ```
 
 The fork lives on the
-[`fix/vaapi-picture-pairs` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/fix/vaapi-picture-pairs).
-The pinned [fork revision `9071d01c`](https://github.com/AKolenda/ironrdp-winrdp/commit/9071d01c3684bf757d3e1283473d6dfed5413d5b)
+[`10wh/progressive-decode` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/10wh/progressive-decode).
+The pinned [fork revision `2f0380e3`](https://github.com/AKolenda/ironrdp-winrdp/commit/2f0380e343fa981966319b361cbcd3adfb3a1641)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
 Use the committed submodule revision for reproducible builds.
