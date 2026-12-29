@@ -8,6 +8,7 @@ use winit::dpi::PhysicalSize;
 
 use crate::damage::Rect;
 use crate::drawing::{draw_text, fill, load_font, outline, rounded_fill, text_width};
+use crate::gpu::Overlay;
 
 /// What the user chose.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +45,7 @@ pub struct CloseDialog {
     /// The computer name, for "Disconnect from Office PC?".
     computer: String,
     hover: Option<Choice>,
+    overlay: Option<Overlay>,
 }
 
 impl CloseDialog {
@@ -52,6 +54,7 @@ impl CloseDialog {
             font: load_font(),
             computer,
             hover: None,
+            overlay: None,
         }
     }
 
@@ -101,10 +104,23 @@ impl CloseDialog {
     }
 
     /// The smallest window the panel is drawn in, and where it lands there.
-    pub(crate) fn tight() -> (PhysicalSize<u32>, (u32, u32)) {
+    fn tight() -> (PhysicalSize<u32>, (u32, u32)) {
         let size = PhysicalSize::new((WIDTH + 8) as u32, (BODY_HEIGHT + FOOTER_HEIGHT + 8) as u32);
         let (left, top) = Self::origin(size);
         (size, (left as u32, top as u32))
+    }
+
+    /// The panel has a fixed size and label. Resizing only moves it, and only hover
+    /// changes its pixels while the desktop continues to update underneath.
+    pub(crate) fn overlay(&mut self, size: PhysicalSize<u32>) -> Option<&Overlay> {
+        let rect = Self::bounds(size)?;
+        if self.overlay.is_none() {
+            let (own, origin) = Self::tight();
+            self.overlay = Some(Overlay::rasterize(rect, own, origin, |pixels| self.paint(pixels, own)));
+        }
+        let overlay = self.overlay.as_mut()?;
+        overlay.rect = rect;
+        Some(overlay)
     }
 
     fn hit(size: PhysicalSize<u32>, x: f64, y: f64) -> Option<Choice> {
@@ -121,9 +137,12 @@ impl CloseDialog {
     /// Returns whether the dialog needs repainting.
     pub fn pointer_moved(&mut self, size: PhysicalSize<u32>, x: f64, y: f64) -> bool {
         let hit = Self::hit(size, x, y);
-        let changed = hit != self.hover;
+        if hit == self.hover {
+            return false;
+        }
         self.hover = hit;
-        changed
+        self.overlay = None;
+        true
     }
 
     pub fn click(&self, size: PhysicalSize<u32>, x: f64, y: f64) -> Option<Choice> {

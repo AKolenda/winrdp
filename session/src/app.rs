@@ -961,10 +961,7 @@ impl RpcApp {
         let fit = damage::Fit::new(size, desktop);
         self.scaled = fit.is_some();
         let bar_shown = window.fullscreen().is_some() && (self.link.reconnecting() || self.bar.is_shown());
-        let dialog = self
-            .close_dialog
-            .as_ref()
-            .and_then(|dialog| Some((dialog, crate::modal::CloseDialog::bounds(size)?)));
+        let dialog = self.close_dialog.as_mut().and_then(|dialog| dialog.overlay(size));
         let picture = gpu::Picture {
             area: fit.map_or(
                 Rect {
@@ -987,7 +984,7 @@ impl RpcApp {
             return true;
         }
 
-        let mut overlays: SmallVec<[gpu::Overlay; 2]> = SmallVec::new();
+        let mut bar_overlay = None;
         if bar_shown {
             let (left, top, width, height) = self.bar.rect(size);
             if width != 0 && height != 0 {
@@ -1003,16 +1000,10 @@ impl RpcApp {
                     self.bar.paint(pixels, own);
                 });
                 bar.dimmed = dialog.is_some();
-                overlays.push(bar);
+                bar_overlay = Some(bar);
             }
         }
-        if let Some((dialog, rect)) = dialog {
-            let (own, origin) = crate::modal::CloseDialog::tight();
-            overlays.push(gpu::Overlay::rasterize(rect, own, origin, |pixels| {
-                dialog.paint(pixels, own);
-            }));
-        }
-        if gpu.draw(window, size, 0, Some(picture), &overlays) {
+        if gpu.draw(window, size, 0, Some(picture), bar_overlay.iter().chain(dialog)) {
             self.gpu_drawn = drawn;
             self.frame.lock().record_present(started.elapsed());
         } else {
