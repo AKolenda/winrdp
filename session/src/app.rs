@@ -581,6 +581,17 @@ impl RpcApp {
     }
 
     /// Whether a remote desktop has been received yet.
+    /// When connecting has taken too long. A certificate question stops the clock.
+    fn connecting_deadline(&self) -> Option<Instant> {
+        self.connecting_until.filter(|_| self.certificate.is_none())
+    }
+
+    /// Restarts the clock after a certificate question, unless the session connected meanwhile: the UDP transport can
+    /// ask during the session.
+    fn restart_connection_limit(&mut self) {
+        self.connecting_until = self.connecting_until.map(|_| Instant::now() + CONNECTION_LIMIT);
+    }
+
     fn has_desktop(&self) -> bool {
         self.desktop_size != (0, 0)
     }
@@ -1161,7 +1172,7 @@ impl RpcApp {
             }
             return;
         }
-        if self.connecting_until.is_some_and(|deadline| now >= deadline) {
+        if self.connecting_deadline().is_some_and(|deadline| now >= deadline) {
             self.stop_with_error(
                 event_loop,
                 "timeout",
@@ -1197,7 +1208,7 @@ impl RpcApp {
         self.update_output(now);
         let next = [
             self.visibility.deadline(),
-            self.connecting_until,
+            self.connecting_deadline(),
             self.spare.as_ref().map(|(_, deadline)| *deadline),
             self.resize.deadline(),
             self.bar.deadline(),
@@ -1294,7 +1305,7 @@ impl RpcApp {
                     if !approved {
                         self.finish_close(event_loop);
                     } else {
-                        self.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
+                        self.restart_connection_limit();
                         if let Some((window, _)) = &self.window {
                             self.cursor.use_local(window, false);
                             window.request_redraw();
@@ -1943,7 +1954,6 @@ impl ApplicationHandler<SessionEvent> for App {
                     && self.inner.link.close_deadline().is_none()
                     && self.inner.certificate.is_none()
                 {
-                    self.inner.connecting_until = None;
                     self.inner.certificate = Some(crate::certificate::Dialog::new(request));
                     self.inner.history = damage::History::default();
                     self.inner.cursor.use_local(window, true);
@@ -1952,7 +1962,7 @@ impl ApplicationHandler<SessionEvent> for App {
             }
             SessionEvent::CertificateExpired => {
                 self.inner.certificate = None;
-                self.inner.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
+                self.inner.restart_connection_limit();
                 if let Some((window, _)) = &self.inner.window {
                     self.inner.cursor.use_local(window, false);
                     window.request_redraw();
