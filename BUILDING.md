@@ -19,8 +19,8 @@ git submodule update --init --recursive
 ```
 
 The fork lives on the
-[`10wh/progressive-decode` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/10wh/progressive-decode).
-The pinned [fork revision `2f0380e3`](https://github.com/AKolenda/ironrdp-winrdp/commit/2f0380e343fa981966319b361cbcd3adfb3a1641)
+[`winrdp-0.11` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/winrdp-0.11).
+The pinned [fork revision `3a590315`](https://github.com/AKolenda/ironrdp-winrdp/commit/3a590315735f8eb9f046de229e72ce0781cd8a0f)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
 Use the committed submodule revision for reproducible builds.
@@ -55,7 +55,7 @@ but runs much slower. Keep the committed
 ```sh
 cargo xtask preflight
 cargo xtask deb
-sudo apt install ./dist/winrdp-next_0.10.0_amd64.deb
+sudo apt install ./dist/winrdp-next_0.11.0_amd64.deb
 winrdp-next
 ```
 

@@ -1,3 +1,54 @@
+# Win RDP 0.11.0
+
+- **Paste without freezing.** Copy a large picture or a long text on Linux and paste
+  it into Windows, and you can keep typing while it is sent. Before, keys, picture and
+  sound all waited until it was done. Pictures also travel as PNG where the Windows
+  program accepts it, which is much quicker on a slow connection.
+- **Sessions survive network drops.** After a short Wi-Fi outage, a sleeping laptop or
+  a restarted server, Win RDP keeps trying to reconnect for up to five minutes, if
+  Windows allows it. It stops at once when the sign-in is refused, the certificate
+  changed, or someone else took over the session.
+- **No more wait when UDP is blocked.** On networks that silently drop UDP, the desktop
+  now appears about four seconds sooner. A computer with several addresses also
+  connects quickly when the first one does not answer.
+- **Typing stays quick during heavy graphics.** The picture is decoded separately from
+  your keyboard and mouse. This matters most for video and scrolling on a 4K desktop
+  without hardware decoding.
+- **Less work and memory.** A minimized session, or one on another workspace, pauses
+  its picture instead of decoding it unseen. Full-screen repaints take less processor
+  time, and memory is given back when a 4K desktop becomes a small window.
+- **Smoother launcher.** Scrolling in a maximized window no longer stutters, and the
+  launcher rests while a desktop is open.
+- **Faster pastes from Windows into X11 apps**, and fewer wake-ups while idle.
+
+**Using the official amd64 Debian package for 0.9.0 or later?** Open **Settings →
+Software updates → Check for updates**. Close open desktops, choose **Install**,
+approve the system prompt, then restart Win RDP.
+
+To install or upgrade manually on a supported amd64 Zorin OS, Debian or Ubuntu
+system, download the attached Debian package and run
+`sudo apt install ./winrdp-next_0.11.0_amd64.deb` in the download folder.
+
+## Known limits
+
+- These changes were tested and measured with a local RDP server and with recorded
+  Windows sessions, not with a live Windows computer.
+- Win RDP now offers a larger receive window for UDP on long-distance connections. It
+  only helps if Windows makes use of it, which has not been confirmed.
+- When you come back to a session that was paused in the background, the last picture
+  shows at once and the current one follows a moment later, about a second on a
+  long-distance connection.
+- An X11 window that is only covered by another one keeps running as before on
+  desktops with a compositor.
+- LOSS_NOTE
+- Text over about 1 MB copied with `xclip` does not reach Windows.
+- H.264 video has not been confirmed with a Windows computer. If video looks wrong,
+  start Win RDP from a terminal with `WINRDP_H264=0 winrdp-next` to turn H.264 off.
+- Decoding on the graphics card was tested on Intel only. NVIDIA's own driver has no
+  VA-API support, so H.264 is decoded on the processor there.
+- Debian 12 with GNOME Remote Desktop 43 offers desktop sharing and playback, but
+  not Remote Login or the microphone.
+
 # Win RDP 0.10.0
 
 - **Smoother video.** Win RDP now accepts H.264 video from Windows, including the
