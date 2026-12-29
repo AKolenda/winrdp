@@ -8315,6 +8315,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "md-5 0.10.6",
+ "memchr",
  "png 0.18.1",
  "resvg",
  "roxmltree",

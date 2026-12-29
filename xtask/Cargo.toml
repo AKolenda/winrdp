@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 anyhow = "1"
 md5 = { package = "md-5", version = "0.10" }
+memchr = "2"
 png = "0.18"
 resvg = "0.45"
 roxmltree = "0.20"
