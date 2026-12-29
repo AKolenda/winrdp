@@ -87,13 +87,16 @@ fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     let enable_smartcard = config.channels().rdpdr.smartcard;
     // Only an established session with a fresh server-issued cookie qualifies.
-    // Limit each interruption to one attempt, including if sign-in is refused.
+    // The client retries network failures alone, for up to five minutes. A
+    // refused sign-in, an untrusted certificate or a server that ended the
+    // session on purpose stops it at once.
+    let maximum_attempts = config.properties().get::<i64>("autoreconnect max retries");
     let reconnect = !config.remote_guard_mode().is_enabled()
         && config
             .properties()
             .get::<bool>("autoreconnection enabled")
             .unwrap_or(true)
-        && config.properties().get::<i64>("autoreconnect max retries") != Some(0)
+        && maximum_attempts != Some(0)
         && std::env::var_os("WINRDP_AUTO_RECONNECT").is_none_or(|value| value != "0");
     let frame = SharedFramebuffer::new();
     let mut client = RdpClient::new(config, output_event_sender)
@@ -101,7 +104,13 @@ fn main() -> anyhow::Result<()> {
         .with_deferred_pictures()
         .with_local_resize_fallback();
     if reconnect {
-        client = client.with_auto_reconnect(1);
+        // Without a limit of its own, a connection gets the most mstsc allows,
+        // which is more than fit in the five minutes.
+        client = client.with_auto_reconnect(
+            maximum_attempts
+                .and_then(|attempts| u32::try_from(attempts).ok())
+                .unwrap_or(200),
+        );
     }
     #[cfg(windows)]
     let client = attach_windows_rdpdr_backend(client, enable_smartcard)?;

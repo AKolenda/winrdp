@@ -1,5 +1,49 @@
 # Release validation
 
+## 0.11.0, 2026-12-29
+
+The engine is pinned to `3a590315`. Every measurement here compares 0.10.0 with this
+version on one busy Linux computer, against a local IronRDP test server. Nothing
+was tried against a live Windows computer.
+
+- The app's own checks passed, with 126 launcher and 125 session tests. In the
+  fork, formatting, lints and 8,698 tests passed.
+- Five alternating runs of each kind, medians, software drawing and decoding:
+
+  | Session | 0.10.0 | 0.11.0 |
+  | --- | --- | --- |
+  | Key delay during 4K video (RemoteFX Progressive) | 36 ms | 3.1 ms |
+  | Key delay during full-screen 4K text | 24 ms | 8.4 ms |
+  | 4K video, frames per second | 15.8 | 21.8 |
+  | 4K video, memory | 315 MB | 240 MB |
+  | 1080p video, processor use | 121% | 92% |
+
+  They were taken before the last reconnection fixes. At 4K the total processor use
+  rises, from 105% to 128% for full-screen text, because more frames are drawn.
+- Pasting a 4K picture into the remote side at 20 Mbit/s held back keys for up to
+  14.3 seconds before and 0.15 seconds now. As PNG the paste itself takes 0.7 seconds.
+- With UDP silently blocked, the first picture appeared after 0.26 seconds, down from
+  4.3, without added delay, and after 3.6 seconds, down from 7.6, at 180 ms round trip.
+- After 10 seconds without a network, 0.10.0 closed the window every time over UDP. This
+  version was back in 0.8 seconds with version 3 of the protocol and in 8.8 with
+  version 2, which the launcher uses.
+- Typing at 200 ms round trip while packets were lost for 100 seconds, average time
+  frozen, 0.10.0 against this version: with 15% loss 7.0 and 6.1 seconds over TCP and
+  4.5 and 4.1 over UDP (9 to 10 runs each). With 30% loss 69 and 73 over TCP and 66 and
+  68 over UDP (23 to 24 runs each). The gap at 30% is within the error, but an earlier
+  series pointed the same way, so a small cost is possible. The longest single
+  freeze there rose from 55 to 69 seconds over TCP and from 49 to 79 over UDP.
+- Without heavy graphics, key delay did not change: 4.7 ms at the 95th percentile
+  without the graphics pipeline and 4.4 on an idle desktop, in eight pairs of 40 keys.
+  Small updates are acknowledged about 0.1 ms later.
+- A minimized 1080p video session went from 98% of a core and 7.8 MB/s to 0.8% and
+  nothing.
+- Decoded pictures were identical to 0.10.0 for recorded Windows sessions, test clips
+  and random data.
+- Not tested: a live Windows computer, a gateway, a real suspend and resume, and
+  hardware decoding on AMD or NVIDIA graphics. The larger UDP receive window has not
+  been seen in use by a Windows computer.
+
 ## 0.10.0, 2026-12-28
 
 The program is the same as 0.10.0-rc.3 apart from its version. The engine stays

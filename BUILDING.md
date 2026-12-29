@@ -19,8 +19,8 @@ git submodule update --init --recursive
 ```
 
 The fork lives on the
-[`fix/vaapi-picture-pairs` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/fix/vaapi-picture-pairs).
-The pinned [fork revision `9071d01c`](https://github.com/AKolenda/ironrdp-winrdp/commit/9071d01c3684bf757d3e1283473d6dfed5413d5b)
+[`winrdp-0.11` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/winrdp-0.11).
+The pinned [fork revision `3a590315`](https://github.com/AKolenda/ironrdp-winrdp/commit/3a590315735f8eb9f046de229e72ce0781cd8a0f)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
 Use the committed submodule revision for reproducible builds.
@@ -55,7 +55,7 @@ but runs much slower. Keep the committed
 ```sh
 cargo xtask preflight
 cargo xtask deb
-sudo apt install ./dist/winrdp-next_0.10.0_amd64.deb
+sudo apt install ./dist/winrdp-next_0.11.0_amd64.deb
 winrdp-next
 ```
 
@@ -158,7 +158,7 @@ Run `winrdp-session --help` for per-session options.
 | `WINRDP_FULLSCREEN` | from the connect dialog | Opens the session window borderless full screen. |
 | `WINRDP_KEEP_RESOLUTION` | fixed profiles only | `1` keeps the desktop resolution and scales it into the window. The launcher derives this from the saved resolution. |
 | `WINRDP_KEYBOARD_LAYOUT` | detected at connection time | Hexadecimal Windows keyboard layout ID. An explicit `--keyboard-layout` takes precedence. Use `0` for the server default. |
-| `WINRDP_AUTO_RECONNECT` | enabled when supported | `0` disables the single reconnect attempt after a transport interruption. It requires a server-issued cookie and respects Remote Credential Guard and the profile’s reconnect opt-out. |
+| `WINRDP_AUTO_RECONNECT` | enabled when supported | `0` disables reconnecting after a transport interruption, which is otherwise tried for up to five minutes. It requires a server-issued cookie and respects Remote Credential Guard, the profile’s reconnect opt-out and its `autoreconnect max retries`. |
 | `WINRDP_PRINTER` | unset | Offers a printer to the session: `default`, a CUPS destination name, or `folder:<dir>` to keep jobs as PostScript files. |
 | `WINRDP_TITLE` | the saved computer name | The session window title, and the name the disconnect dialog asks about. |
 | `WINRDP_STATUS_FILE` | set by the launcher | Where the session publishes its transport, and why it stopped. The launcher reads it for the tab badge and the failure message. |

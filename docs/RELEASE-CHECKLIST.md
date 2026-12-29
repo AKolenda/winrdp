@@ -28,7 +28,7 @@
 
 ## GitHub release
 
-- Keep version fields synchronized with `cargo xtask check-release --tag v0.10.0`.
+- Keep version fields synchronized with `cargo xtask check-release --tag v0.11.0`.
 - Every release is a stable release. Do not cut release candidates or other prereleases;
   `check-release` rejects them. State what was not tested in the release notes instead.
 - Create and push the release tag only after the desired source is committed in both repos.
