@@ -37,6 +37,9 @@ type Surface = softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>;
 type WindowSurface = (Arc<Window>, Option<Surface>);
 
 const CONNECTION_LIMIT: Duration = Duration::from_secs(30);
+/// The client itself gives up an attempt to reconnect that does not get to the sign-in. The
+/// sign-in may wait for someone to approve it on a phone, and is not repeated once abandoned.
+const RECONNECTION_LIMIT: Duration = Duration::from_secs(120);
 /// Keep the spare pair only while resize events keep arriving.
 const DRAG_BUFFER_IDLE: Duration = Duration::from_millis(150);
 
@@ -172,6 +175,15 @@ impl Link {
         match self {
             Self::Closing { deadline } => Some(deadline),
             Self::Active | Self::Reconnecting { .. } => None,
+        }
+    }
+
+    /// How long the window waits for a connection, or for one attempt to reconnect.
+    fn connection_limit(self) -> Duration {
+        if self.reconnecting() {
+            RECONNECTION_LIMIT
+        } else {
+            CONNECTION_LIMIT
         }
     }
 
@@ -1165,11 +1177,11 @@ impl RpcApp {
             return;
         }
         if self.connecting_until.is_some_and(|deadline| now >= deadline) {
-            self.stop_with_error(
-                event_loop,
-                "timeout",
-                "The remote desktop did not finish connecting within 30 seconds. Try connecting again.",
+            let message = format!(
+                "The remote desktop did not finish connecting within {} seconds. Try connecting again.",
+                self.link.connection_limit().as_secs()
             );
+            self.stop_with_error(event_loop, "timeout", &message);
             return;
         }
         self.flush_due(now);
@@ -1297,7 +1309,7 @@ impl RpcApp {
                     if !approved {
                         self.finish_close(event_loop);
                     } else {
-                        self.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
+                        self.connecting_until = Some(Instant::now() + self.link.connection_limit());
                         if let Some((window, _)) = &self.window {
                             self.cursor.use_local(window, false);
                             window.request_redraw();
@@ -1721,7 +1733,7 @@ impl RpcApp {
                 }
                 warn!(attempt, maximum_attempts, "Transport interrupted, reconnecting");
                 self.visibility.connecting();
-                self.connecting_until = Some(Instant::now() + CONNECTION_LIMIT);
+                self.connecting_until = Some(Instant::now() + RECONNECTION_LIMIT);
                 // Later attempts leave the window alone, so its close button keeps working under the pointer.
                 if !self.link.reconnecting() {
                     self.link = Link::Reconnecting { transport: None };
@@ -1971,9 +1983,17 @@ impl ApplicationHandler<SessionEvent> for App {
 
 #[cfg(test)]
 mod tests {
-    use super::{CloseKind, FrameSchedule, Present, close_kind, desktop_pointer, overlay_damage, remote_pointer};
+    use super::{CloseKind, FrameSchedule, Link, Present, close_kind, desktop_pointer, overlay_damage, remote_pointer};
     use crate::damage::{Damage, History, Layout, Rect};
     use winit::dpi::PhysicalSize;
+
+    #[test]
+    fn a_sign_in_while_reconnecting_has_time_to_be_approved() {
+        // Someone has to find the phone, unlock it and approve.
+        let approval = std::time::Duration::from_secs(60);
+        assert!(approval < Link::Reconnecting { transport: None }.connection_limit());
+        assert!(Link::Active.connection_limit() <= approval);
+    }
 
     #[tokio::test]
     async fn a_stalled_window_coalesces_pointer_motion_and_keeps_control_order() {
