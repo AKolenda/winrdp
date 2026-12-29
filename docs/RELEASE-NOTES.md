@@ -40,7 +40,9 @@ system, download the attached Debian package and run
   long-distance connection.
 - An X11 window that is only covered by another one keeps running as before on
   desktops with a compositor.
-- LOSS_NOTE
+- On a very bad connection, with about a third of all packets lost, the longest freeze
+  can be somewhat longer than before, because Win RDP then reconnects sooner. With 15%
+  loss or less there was no difference.
 - Text over about 1 MB copied with `xclip` does not reach Windows.
 - H.264 video has not been confirmed with a Windows computer. If video looks wrong,
   start Win RDP from a terminal with `WINRDP_H264=0 winrdp-next` to turn H.264 off.
