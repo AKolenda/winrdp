@@ -1656,7 +1656,10 @@ impl RpcApp {
                     }
                     let (udp, version) = transport.unwrap_or((false, None));
                     self.show_transport(udp, version);
-                    core::mem::take(&mut self.interrupted_input).release_interrupted(&self.input_target);
+                    // Nothing was sent while reconnecting. The releases stay in the active queue, which sends
+                    // them again if the channel is full.
+                    self.input = core::mem::take(&mut self.interrupted_input);
+                    self.input.release_interrupted(&self.input_target);
                 } else {
                     info!("RDP session connected");
                 }
