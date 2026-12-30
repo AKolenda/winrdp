@@ -138,8 +138,11 @@ fn install(requested: &str) -> Result<()> {
         .args(["-W", "-f=${Status} ${Version} ${Architecture}", "winrdp-next"])
         .output()?;
     let current = env!("CARGO_PKG_VERSION");
+    // Packages write a prerelease with a tilde: 0.10.0-rc.1 is 0.10.0~rc.1 to dpkg.
+    let packaged_as = current.replacen('-', "~", 1);
     ensure!(
-        installed.status.success() && installed.stdout == format!("install ok installed {current} amd64").as_bytes(),
+        installed.status.success()
+            && installed.stdout == format!("install ok installed {packaged_as} amd64").as_bytes(),
         "Restart the installed launcher"
     );
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
