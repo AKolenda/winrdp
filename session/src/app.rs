@@ -2173,6 +2173,7 @@ mod tests {
         let show = overlay_damage(size, &panel, &empty, true, false);
         assert_eq!(show.as_slice(), &[whole]);
         let steady = overlay_damage(size, &panel, &panel, true, true);
+        assert!(!steady.is_empty());
         assert!(steady.iter().all(|rect| *rect == panel[0]));
         let hide = overlay_damage(size, &empty, &panel, false, true);
         assert_eq!(hide.as_slice(), &[whole]);

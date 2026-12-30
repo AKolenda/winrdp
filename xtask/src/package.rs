@@ -63,8 +63,8 @@ struct Report<'a> {
 pub fn package(root: &Path, launcher: &Path, session: &Path, out: &Path) -> Result<PathBuf> {
     let launcher = compiled(launcher, "A compiled ELF Win RDP launcher (winrdp-next)")?;
     let session = compiled(session, "A compiled ELF winrdp-session binary")?;
-    check_version(&launcher, &format!("Win RDP {VERSION}"))?;
-    check_version(&session, &format!("winrdp-session {VERSION}"))?;
+    check_version(system_command(&launcher), &format!("Win RDP {VERSION}"))?;
+    check_version(system_command(&session), &format!("winrdp-session {VERSION}"))?;
     let arch = util::output(Command::new("dpkg").arg("--print-architecture"))?;
     let arch = arch.trim();
     fs::create_dir_all(out).with_context(|| format!("Could not create {}", out.display()))?;
@@ -257,12 +257,12 @@ fn runtime_dependencies(shlibs: &str, declared: &BTreeSet<&str>, opened: &BTreeM
 }
 
 /// Reject a stale or unrelated executable before staging a package.
-fn check_version(binary: &Path, expected: &str) -> Result<()> {
-    let reported = util::output(system_command(binary).arg("--version"))?;
+fn check_version(mut binary: Command, expected: &str) -> Result<()> {
+    let reported = util::output(binary.arg("--version"))?;
     if reported.trim() != expected {
         bail!(
             "{} reports {:?}, expected {expected:?}; rebuild it. No package was created.",
-            binary.display(),
+            Path::new(binary.get_program()).display(),
             reported.trim()
         );
     }
@@ -528,8 +528,6 @@ mod tests {
 
     #[test]
     fn binary_versions_must_match_exactly() {
-        let scratch = TempDir::new("winrdp-package-version").unwrap();
-        let binary = scratch.path().join("report-version");
         let expected = format!("Win RDP {VERSION}");
         for (reported, accepted) in [
             (expected.clone(), true),
@@ -537,9 +535,15 @@ mod tests {
             (format!("{expected}-dev"), false),
             (format!("unrelated-program {VERSION}"), false),
         ] {
-            fs::write(&binary, format!("#!/bin/sh\nprintf '%s\\n' '{reported}'\n")).unwrap();
-            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-            assert_eq!(check_version(&binary, &expected).is_ok(), accepted, "{reported}");
+            let mut binary = system_command(Path::new("/bin/sh"));
+            binary.args(["-c", r#"[ "$1" = --version ] && printf '%s\n' "$0""#, &reported]);
+            let result = check_version(binary, &expected);
+            if accepted {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(&format!("reports {reported:?}")), "{error}");
+            }
         }
     }
 
