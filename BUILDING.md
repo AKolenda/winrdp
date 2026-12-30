@@ -20,7 +20,7 @@ git submodule update --init --recursive
 
 The fork lives on the
 [`winrdp-0.11` branch](https://github.com/AKolenda/ironrdp-winrdp/tree/winrdp-0.11).
-The pinned [fork revision `3a590315`](https://github.com/AKolenda/ironrdp-winrdp/commit/3a590315735f8eb9f046de229e72ce0781cd8a0f)
+The pinned [fork revision `1853a4e6`](https://github.com/AKolenda/ironrdp-winrdp/commit/1853a4e6c3537b4155be44e39e405a91bb213fa5)
 includes Devolutions/IronRDP through
 [`afe191d7`](https://github.com/Devolutions/IronRDP/commit/afe191d7de457ec9766de6ac4097ee431f61ee73).
 Use the committed submodule revision for reproducible builds.

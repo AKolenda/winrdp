@@ -1,5 +1,52 @@
 # Performance
 
+## Live Windows comparison and H.264 decode gap, 2026-12-30
+
+These measurements separate live runs against two real Windows 10/11 desktops (local ~19 ms
+RTT and long-distance ~191 ms RTT, both using EGFX and reliable RDP-UDP v2 on an Intel Core
+Ultra 9 285K Linux X11 client) from an isolated H.264 decoder microbenchmark on the same
+machine.
+
+### Live Windows: 0.10.0 vs 0.11.0 and FreeRDP 3.15.0
+
+| Measurement (live Windows) | Baseline | Current |
+| --- | ---: | ---: |
+| Connect with UDP silently blocked (local ~19 ms RTT) | 4.19 s (`0.10.0`, 4,766 ms first frame) | 0.25 s (`0.11.0`, 2,454 ms first frame) |
+| Connect on ~191 ms WAN link (UDP allowed) | 4.22 s (`0.10.0`) | 1.89 s (`0.11.0`) |
+| 1080p full-screen animation (~15.5 Mbps, 12 s, local) active busy CPU | 19.6% (peak 25.7%, convert 4.5–7.4%) | 13.0% (peak 16.7%, convert 0.0%) |
+| Start menu open, local (~19 ms RTT) | 149.7 ms (`xfreerdp3` AVC444) / 148.3 ms (RFX) | 151.6 ms (UDP) / 148.2 ms (TCP) / 144.0 ms (100 ms hold) |
+| Start menu close, local (~19 ms RTT) | 66.1 ms (`xfreerdp3`) | 67.2 ms (`0.11.0`) |
+| Start menu open, WAN (~191 ms RTT) | 300.4 ms (`xfreerdp3`) | 221.6 ms (`0.11.0`) |
+| Start menu close, WAN (~191 ms RTT) | 245.0 ms (`xfreerdp3`) | 238.2 ms (`0.11.0`) |
+
+Default Windows 10/11 Pro without AVC444 Group Policy negotiated EGFX V10.7 with
+`avc420=true avc444=true`, but streamed desktop UI with `ClearCodec` and continuous 1080p
+motion with `WireToSurface2` (RemoteFX Progressive). On that real workload, `0.11.0`
+reduced active busy CPU by **33.7%** (`busy_total_ms` 2,731 → 2,108 ms). The earlier
+`0.8.0` 63 ms Start-menu open gap versus Remmina did not reproduce against `xfreerdp3 3.15.0`.
+
+### Isolated H.264 decode benchmark (Intel Core Ultra 9 285K + Arrow Lake-S VA-API)
+
+To quantify the gap for NVIDIA Linux hosts (where NVIDIA's driver does not implement VA-API
+and Win RDP falls back to bundled single-threaded `OpenH264Decoder`), each decoder ran on the
+same 120-frame progressive High-profile I+P-only H.264 Annex B clips (`yuv420p`, `bf=0`,
+`g=60`, `crf=22`):
+
+| Decoder path | 1080p mean (max fps) | 4K mean (max fps) | Relative to OpenH264 (4K) |
+| --- | ---: | ---: | ---: |
+| `VaapiH264Decoder::decode_shared` (zero-copy GPU) | 2.08 ms (479.8 fps, med 1.97 ms) | 6.38 ms (156.8 fps, med 6.29 ms) | 5.9× faster |
+| `ffmpeg` `libavcodec` CPU, multi-thread (FreeRDP 3 SW path) | 2.49 ms (401 fps) | 5.91 ms (169 fps) | 6.4× faster |
+| `ffmpeg` `libavcodec` CPU, single-thread | 5.13 ms (195 fps) | 15.80 ms (63.3 fps) | 2.4× faster |
+| `OpenH264Decoder` (Win RDP CPU / NVIDIA fallback) | 10.55 ms (94.8 fps, med 10.67 ms) | 37.69 ms (26.5 fps, med 37.45 ms) | 1.0× |
+| `VaapiH264Decoder::decode` (GPU decode + CPU NV12 readback) | 10.46 ms (95.6 fps, med 9.12 ms) | 37.55 ms (26.6 fps, med 33.59 ms) | 1.0× |
+
+These are isolated decoder timings without RDP transport or presentation. They show why
+non-VA-API Linux desktops (such as NVIDIA systems exposing `VK_KHR_video_decode_h264` and
+`libnvcuvid.so.1`) remain bottlenecked at ~26.5 fps for single-stream 4K AVC420 (~13 fps
+for dual-stream 4K AVC444) even on a high-end desktop CPU, and why keeping decoded frames on
+the GPU (`decode_shared`) is essential: reading decoded frames back to CPU memory erases the
+entire GPU speedup.
+
 ## Win RDP 0.8.4 development build, 2026-12-20
 
 In a native Wayland test with a local RDP server, the time to see a newly

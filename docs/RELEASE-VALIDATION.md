@@ -1,5 +1,70 @@
 # Release validation
 
+## 0.11.0 post-release validation and fixes, 2026-12-30
+
+This development build pins [IronRDP `1853a4e6`](https://github.com/AKolenda/ironrdp-winrdp/commit/1853a4e6c3537b4155be44e39e405a91bb213fa5)
+(on `winrdp-0.11-real-fixes`) and un-vendors `iced_tiny_skia` back to crates.io `0.14.1`.
+The measurements below were taken against two live Windows 10/11 desktops (a local link
+around 19 ms RTT and a long-distance link around 191 ms RTT) from a Linux X11 host
+(Intel Core Ultra 9 285K with Intel VA-API), separately from isolated decoder benchmarks
+in [Performance](PERFORMANCE.md).
+
+### Live Windows findings
+
+- **Auto-reconnect fixed and verified live.** On released `0.11.0`, forcing a 6 s TCP+UDP
+  blackout on the local Windows desktop exited immediately with code 76 (`UnexpectedEof`)
+  and zero reconnect attempts because `ironrdp-connector` never mirrored
+  `GeneralExtraFlags::AUTORECONNECT_SUPPORTED` in `ClientConfirmActive`, so Windows never
+  issued a `ServerAutoReconnect` cookie. With `1853a4e6`, both live Windows desktops
+  immediately sent `SaveSessionInfoPdu` with `AUTO_RECONNECT_COOKIE`, survived a forced
+  TCP+UDP blackout (6 s locally, 5 s over the ~191 ms WAN link), automatically reconnected
+  over reliable UDP v2 (1.5 s after link restoration locally), received a fresh cookie,
+  resumed `ClearCodec` and `RfxProgressive` output, and exited cleanly (`rc=0`).
+- **Patient active TCP timeouts restored.** Removed the 25 s `IMPATIENT` TCP timeout
+  tightening on active connections that increased the worst 30%-packet-loss freezes in
+  `0.11.0` (`55 → 69 s` TCP, `49 → 79 s` UDP); shortened 15 s timeouts remain active only
+  while a reconnect attempt is establishing.
+- **Blocked UDP connect speedup confirmed live.** With UDP silently dropped against the
+  local Windows desktop, `0.10.0` took 4.19 s to connect (4,766 ms to first visible frame)
+  versus 0.25 s (2,454 ms to first visible frame) on `0.11.0` (16.7× faster connect). On
+  the ~191 ms WAN link without UDP blocking, connect time fell from 4.22 s to 1.89 s.
+- **Full-screen animation CPU reduction confirmed live.** Streaming a full-screen 1080p
+  high-entropy animation (~15.5 Mbps, ~23 MB over 12 s) from the local Windows desktop,
+  default Windows 10/11 used `ClearCodec` for desktop UI and `WireToSurface2` (RemoteFX
+  Progressive) for motion. Active session busy time dropped from 19.6% (peak 25.7%,
+  4.5–7.4% conversion) on `0.10.0` to 13.0% (peak 16.7%, 0.0% conversion) on `0.11.0`
+  (33.7% lower CPU). `ironrdp-egfx` now logs `codec="RfxProgressive"` on the first
+  `WireToSurface2` frame.
+- **Hidden-window pause confirmed live.** Minimizing the X11 session window on the local
+  Windows desktop paused remote updates after ~1 s and resumed cleanly with a repaint on
+  restore.
+- **Dynamic UDP receive window removed.** Across all live local (~19 ms, up to 15.8 Mbps,
+  20,813 datagrams) and WAN (~191 ms) Windows runs, `largest_receive_window` remained
+  pinned at 512. The speculative dynamic growth code was reverted while keeping UDP
+  receive-burst batching.
+- **Start-menu latency parity with FreeRDP 3.** Against live Windows desktops, `0.11.0`
+  matched `xfreerdp3 3.15.0` locally (151.6 ms UDP / 148.2 ms TCP / 144.0 ms with 100 ms
+  key hold vs 149.7 ms AVC444 / 148.3 ms RFX; close 67.2 ms vs 66.1 ms) and beat
+  `xfreerdp3` over the ~191 ms WAN link (221.6 ms vs 300.4 ms open; 238.2 ms vs 245.0 ms
+  close).
+
+### Checks
+
+- Fork (`1853a4e6`, Rust 1.94.1): `cargo xtask check fmt -v`, strict `--no-deps` Clippy
+  across `ironrdp-client` (`rustls,all`), `ironrdp-connector`, `ironrdp-egfx`,
+  `ironrdp-rdpeudp`, `ironrdp-rdpeudp-tokio` and `ironrdp-testsuite-core`; tests passed:
+  5,649 core, 1,324 extra, 211 `ironrdp-rdpeudp --no-default-features`, 81
+  `ironrdp-rdpeudp-tokio`, 92 `ironrdp-egfx`, 13 `ironrdp-connector`, and 161
+  `ironrdp-client` (`rustls,all`).
+- Application: `cargo fmt --check`, `cargo-machete`, strict workspace Clippy (`-D warnings`),
+  private-item Rustdoc (`-D warnings`), workspace tests (126 launcher with stock crates.io
+  `iced_tiny_skia 0.14.1`, 125 session, 20 xtask), `cargo xtask check-release`,
+  `cargo xtask notices --check` (597 packages, 1,105 licence files) and `cargo xtask website`.
+- Still open: hardware H.264 decoding on NVIDIA Linux (proprietary driver exposes
+  `VK_KHR_video_decode_h264` and `libnvcuvid.so.1`, not VA-API, so sessions fall back to
+  single-threaded `OpenH264Decoder`; see [Performance](PERFORMANCE.md)), and live H.264 /
+  AVC444 video from a Windows host configured with AVC444 priority policy.
+
 ## 0.11.0, 2026-12-29
 
 The engine is pinned to `3a590315`. Every measurement here compares 0.10.0 with this

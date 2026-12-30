@@ -30,13 +30,6 @@ transfer was contributed back and merged upstream as
 Upstream's licence files ship with the package as `IronRDP-LICENSE-MIT` and
 `IronRDP-LICENSE-APACHE`.
 
-## The launcher's renderer
-
-`third_party/iced_tiny_skia/` is version 0.14.1 of iced's software renderer as published
-on crates.io, with a few changes that make repainting faster. It keeps its MIT licence.
-Its [README](third_party/iced_tiny_skia/README.md) records the archive's checksum, the
-changes and when to remove it.
-
 ## The retired classic engine
 
 Releases up to 0.7.7 also carried `engine/`, the Qt/FreeRDP client that predates the
