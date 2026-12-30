@@ -857,13 +857,13 @@ impl Presenter {
     ///
     /// Returns `false` when the window system had no buffer to draw into. The caller draws
     /// again later; uploaded pixels are kept.
-    pub fn draw(
+    pub fn draw<'a>(
         &mut self,
         window: &Window,
         size: PhysicalSize<u32>,
         background: u32,
         picture: Option<Picture>,
-        overlays: &[Overlay],
+        overlays: impl IntoIterator<Item = &'a Overlay>,
     ) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(sharing) = &mut self.sharing {
@@ -910,7 +910,9 @@ impl Presenter {
 
         self.timeouts = 0;
 
-        for (index, overlay) in overlays.iter().enumerate() {
+        let mut overlay_count = 0;
+        for (index, overlay) in overlays.into_iter().enumerate() {
+            overlay_count = index + 1;
             let extent = PhysicalSize::new(overlay.rect.width, overlay.rect.height);
             if self
                 .overlays
@@ -931,7 +933,7 @@ impl Presenter {
             );
             self.place(quad, size, overlay.rect, false, overlay.dimmed);
         }
-        self.overlays.truncate(overlays.len());
+        self.overlays.truncate(overlay_count);
         let desktop = picture.zip(self.desktop.as_ref());
         if let Some((picture, quad)) = desktop {
             self.place(quad, size, picture.area, picture.filtered, picture.dimmed);
