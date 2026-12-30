@@ -113,6 +113,8 @@ jobs:
           # Testing alongside the session crates enables std through feature unification.
           cargo test --locked -p ironrdp-rdpeudp --no-default-features --lib
           cargo test --locked \
+            --config profile.test.package.ironrdp-testsuite-core.opt-level=0 \
+            --config profile.test.package.ironrdp-testsuite-extra.opt-level=0 \
             -p ironrdp-testsuite-core \
             -p ironrdp-testsuite-extra \
             -p ironrdp-rdpeudp \
