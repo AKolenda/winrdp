@@ -392,16 +392,14 @@ fn sonames(binary: &[u8]) -> BTreeSet<String> {
     // extra byte to distinguish a 255-byte name from a longer digit run.
     const MAX_FILENAME: usize = 255;
     let mut found = BTreeSet::new();
-    let mut rest = binary;
-    while let Some(start) = rest.windows(3).position(|window| window == b"lib") {
-        let candidate = &rest[start..];
+    // A preceding symbol can start with "lib" and share the same string
+    // table entry, so check every prefix even inside an apparent match.
+    for start in memchr::memmem::find_iter(binary, b"lib") {
+        let candidate = &binary[start..];
         let prefix = &candidate[..candidate.len().min(MAX_FILENAME + 1)];
         if let Some(length) = soname_length(prefix).filter(|&len| len <= MAX_FILENAME) {
             found.insert(String::from_utf8_lossy(&candidate[..length]).into_owned());
         }
-        // A preceding symbol can start with "lib" and share the same
-        // string table entry. Keep looking inside that apparent match.
-        rest = &candidate[3..];
     }
     found
 }
