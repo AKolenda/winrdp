@@ -819,6 +819,7 @@ impl RpcApp {
             let cache = self.scaled_frame.get_or_insert_with(damage::FrameCache::default);
             cache.update(frame.pixels(), self.desktop_size, &dirty);
             drop(frame);
+            cache.trim();
             for rect in &plan.copy {
                 if !self.resize.preview() {
                     cache.blit_scaled(&mut buffer, size.width as usize, fit, *rect);
